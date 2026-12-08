@@ -179,6 +179,30 @@
       <span class="badge" id="badge-css-position" hidden></span>
     </div>
     <div class="checker-row">
+      <input type="checkbox" class="batch-select" data-batch-id="contrast"
+        title="Include in Run selected" aria-label="Include Color contrast in Run selected">
+      <span class="name"><span id="name-contrast">Color contrast</span> <small>1.4.3 / 1.4.6 / APCA — text and background colors</small></span>
+      <button type="button" id="run-contrast" aria-labelledby="run-contrast name-contrast"
+        title="Measure the text color and the background color of each element that shows text, and mark the text with low contrast on the page. It only reads the page.">Run</button>
+      <span class="badge" id="badge-contrast" hidden></span>
+    </div>
+    <fieldset class="contrast-checks">
+      <legend>Contrast checks</legend>
+      <label><input type="checkbox" id="contrast-aa" checked> WCAG AA (1.4.3)</label>
+      <label><input type="checkbox" id="contrast-aaa"> WCAG AAA (1.4.6)</label>
+      <label><input type="checkbox" id="contrast-apca" checked> APCA (draft)</label>
+    </fieldset>
+    <div id="contrast-panel" class="contrast-panel" hidden>
+      <p id="contrast-summary"></p>
+      <div class="contrast-scroll" tabindex="0" role="region" aria-labelledby="contrast-caption">
+        <table id="contrast-table">
+          <caption id="contrast-caption">Text with low contrast</caption>
+          <thead><tr id="contrast-head"></tr></thead>
+          <tbody id="contrast-rows"></tbody>
+        </table>
+      </div>
+    </div>
+    <div class="checker-row">
       <span class="name">Error capture <small>3.3.1 / TT 5.F, 5.G — records the errors a form shows after you submit</small></span>
       <button type="button" id="toggle-error-capture"
         title="Record what each field shows after you submit bad data: error text, how it is tied to the field, aria-invalid, announcements and color. It only watches: type and submit yourself.">Start capture</button>

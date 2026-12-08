@@ -1,0 +1,19 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <!-- Dark from the meta tag only: the computed color-scheme property still
+       reads "normal", so the checker must read this tag. No element has a
+       background, so the text sits on Chrome's dark canvas (#121212). -->
+  <meta name="color-scheme" content="dark">
+  <title>Color Contrast on a Dark Canvas</title>
+  <style>
+    body { font: 16px/1.5 system-ui, sans-serif; margin: 1rem; }
+  </style>
+</head>
+<body>
+  <h1>Color Contrast on a Dark Canvas</h1>
+  <p id="dark-default" data-expect="pass" data-expect-aaa="pass" data-expect-apca="pass">Default text: white on the dark canvas.</p>
+  <p id="dark-gray" style="color:#333" data-expect="fail" data-expect-aaa="fail" data-expect-apca="warn">#333 on the dark canvas: about 1.5:1. On a white canvas it would pass.</p>
+</body>
+</html>

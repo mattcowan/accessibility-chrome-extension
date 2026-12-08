@@ -21,7 +21,8 @@
 // where the test plays the tester with real clicks, keys and selects, and
 // the Tables checker (1.3.1 / TT section 14: guess, Chrome role, header
 // algorithm, overlay, the tester's saved choice), and CSS positioning
-// (1.3.2 / TT 15.B: order check, overlay, Linearize). Older checkers (text spacing, target size, focus, hover, reflow,
+// (1.3.2 / TT 15.B: order check, overlay, Linearize), and color contrast
+// (1.4.3 / 1.4.6 / APCA: the math in Node, the fixture, the table). Older checkers (text spacing, target size, focus, hover, reflow,
 // accname, live regions) are not covered yet; add a section per checker.
 //
 // How it works (see CLAUDE.md "Verify changes" for the gotchas):
@@ -41,6 +42,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import vm from 'node:vm';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const require = createRequire(path.join(REPO, 'tools', 'keyboard-trap-scan', 'x.js'));
@@ -1020,6 +1022,126 @@ async function silentSections() {
     await clickAndWait(env, 'clear-all-checkers', /^Cleared/);
     l = await layout();
     check('[css-position] Clear all checkers removes the overlay and ends Linearize', !(await overlay()) && l.price === 'absolute' && !l.marker, JSON.stringify(l));
+    await page.close();
+  }
+
+  // ============ Color contrast (1.4.3 / 1.4.6 / APCA) ============
+  // The math first, in Node: the library is a classic script with no DOM use
+  // on these paths. The APCA values are apca-w3 0.0.98G-4g's (−68.541 is the
+  // sample in its README); the same code matched color.js on 2000 random
+  // pairs when it was written.
+  {
+    const ctx = {};
+    ctx.globalThis = ctx;
+    vm.createContext(ctx);
+    vm.runInContext(fs.readFileSync(path.join(REPO, 'checkers', 'lib', 'contrast.js'), 'utf8'), ctx);
+    const C = ctx.__a11yContrast;
+    const g = (v) => ({ r: v, g: v, b: v, a: 1 });
+    const W = g(255);
+    const K = g(0);
+    const near = (a, b, eps) => Math.abs(a - b) < eps;
+    check('[contrast] ratio: black on white is 21:1', near(C.wcagRatio(K, W), 21, 1e-9));
+    check('[contrast] ratio: #777 on white is 4.48:1 (fails 4.5:1)', near(C.wcagRatio(g(0x77), W), 4.478, 0.001));
+    check('[contrast] ratio: #767676 on white is 4.54:1 (passes)', near(C.wcagRatio(g(0x76), W), 4.542, 0.001));
+    check('[contrast] APCA: black on white is Lc 106.04', near(C.apcaLc(K, W), 106.041, 0.001), String(C.apcaLc(K, W)));
+    check('[contrast] APCA: white on black is Lc −107.88', near(C.apcaLc(W, K), -107.885, 0.001), String(C.apcaLc(W, K)));
+    check('[contrast] APCA: #fff on #888 is Lc −68.541', near(C.apcaLc(W, g(0x88)), -68.541, 0.001), String(C.apcaLc(W, g(0x88))));
+    check('[contrast] APCA: #888 on #fff is Lc 63.056', near(C.apcaLc(g(0x88), W), 63.056, 0.001), String(C.apcaLc(g(0x88), W)));
+    const lv = (s, w) => C.apcaLevel(s, w).lc;
+    check('[contrast] APCA levels: 16/400 → 90, 18/400 → 75, 24/400 → 60, 16/700 → 60, 36/400 → 45, 12/400 → none',
+      lv(16, 400) === 90 && lv(18, 400) === 75 && lv(24, 400) === 60 && lv(16, 700) === 60 && lv(36, 400) === 45 && lv(12, 400) === null,
+      JSON.stringify([lv(16, 400), lv(18, 400), lv(24, 400), lv(16, 700), lv(36, 400), lv(12, 400)]));
+    check('[contrast] large text: 24px, or 18.66px bold; not 18px bold',
+      C.isLargeText(24, 400) && C.isLargeText(18.66, 700) && !C.isLargeText(18, 700) && !C.isLargeText(23.9, 400));
+    const a = C.blend({ r: 0, g: 0, b: 0, a: 0.4 }, W);
+    check('[contrast] blend: black at 40% on white is #999999', C.hex(a) === '#999999', C.hex(a));
+  }
+
+  // The page, with all three checks on (set before openFixture reloads the
+  // popup, so the checkboxes show it).
+  {
+    await env.popup.evaluate(() => chrome.storage.local.set({ contrastChecks: { aa: true, aaa: true, apca: true } }));
+    let { page, tabId } = await openFixture(env, 'contrast.html', 800);
+    await env.popup.evaluate(async (k) => chrome.storage.session.remove(k), `findings:${tabId}`);
+    check('[contrast] the three checkboxes show the stored choice',
+      await env.popup.evaluate(() => ['contrast-aa', 'contrast-aaa', 'contrast-apca'].every((id) => document.getElementById(id).checked)));
+    await clickAndWait(env, 'run-contrast', /^contrast: \d+ findings/);
+    let f = await storedFindings(env, tabId, 'contrast');
+    const dump = (list) => JSON.stringify(list.map((x) => [x.wcag, x.severity, x.selector]));
+    for (const [attr, wcag] of [[null, '1.4.3'], ['data-expect-aaa', '1.4.6'], ['data-expect-apca', 'APCA']]) {
+      for (const e of await expectations(env, tabId, attr)) {
+        const got = severityFor(f, e.sel, wcag);
+        check(`[contrast] contrast.html #${e.id} ${wcag} → ${e.expect}`, got === e.expect, `got ${got}; ${dump(f.filter((x) => x.selector === e.sel))}`);
+      }
+    }
+    check('[contrast] text in an open shadow root fails 1.4.3',
+      f.some((x) => x.selector.startsWith('#shadow-host >>> ') && x.wcag === '1.4.3' && x.severity === 'fail'), dump(f));
+    check('[contrast] text in a frame fails 1.4.3',
+      f.some((x) => x.selector === '#frame-text' && x.wcag === '1.4.3' && x.severity === 'fail'), dump(f));
+    check('[contrast] text in a frame with no background is a review (the parent page shows through)',
+      f.some((x) => x.selector === '#frame-bare-text' && x.wcag === '1.4.3' && x.severity === 'review'), dump(f.filter((x) => x.selector === '#frame-bare-text')));
+    check('[contrast] a review case gives ONE finding (on 1.4.3), not one per check',
+      f.filter((x) => x.selector === '#gradient').length === 1, dump(f.filter((x) => x.selector === '#gradient')));
+    check('[contrast] the report keeps the existing CSV columns', f.every((x) => Object.keys(x).sort().join() === 'details,selector,severity,snippet,status,timestamp,tool,url,wcag'), Object.keys(f[0] || {}).join());
+
+    // The popup's table: one row per element with a problem, a column per check.
+    const table = await env.popup.evaluate(() => ({
+      hidden: document.getElementById('contrast-panel').hidden,
+      head: [...document.querySelectorAll('#contrast-head th')].map((th) => th.textContent),
+      rows: document.querySelectorAll('#contrast-rows tr').length,
+      rowHeaders: [...document.querySelectorAll('#contrast-rows tr > th[scope="row"]')].length,
+      shows: [...document.querySelectorAll('#contrast-rows .contrast-reveal')].length,
+    }));
+    const items = await env.popup.evaluate(async (k) => ((await chrome.storage.session.get(k))[k] || {}).items || [], `contrast:${tabId}`);
+    check('[contrast] the table shows, with AA, AAA and APCA columns', !table.hidden && ['AA', 'AAA', 'APCA'].every((h) => table.head.includes(h)), JSON.stringify(table));
+    check('[contrast] the table has one row (with a row header and a Show button) per element with a problem',
+      table.rows === items.length && table.rowHeaders === items.length && table.shows === items.length && items.length > 0, JSON.stringify({ table, items: items.length }));
+    const badges = await page.evaluate(() => {
+      const layer = document.getElementById('__a11y-overlay');
+      return layer ? layer.childElementCount : 0;
+    });
+    check('[contrast] Run draws badges on the page', badges > 0, String(badges));
+
+    // AAA off from its checkbox: the next Run has no 1.4.6 finding and no AAA column.
+    await env.popup.click('#contrast-aaa');
+    await env.popup.waitForFunction(async () => (await chrome.storage.local.get('contrastChecks')).contrastChecks.aaa === false);
+    await clickAndWait(env, 'run-contrast', /^contrast: \d+ findings/);
+    f = await storedFindings(env, tabId, 'contrast');
+    const head = await env.popup.evaluate(() => [...document.querySelectorAll('#contrast-head th')].map((th) => th.textContent));
+    check('[contrast] AAA off: no 1.4.6 finding and no AAA column', !f.some((x) => x.wcag === '1.4.6') && !head.includes('AAA') && f.some((x) => x.wcag === '1.4.3'), JSON.stringify({ head, f: dump(f) }));
+    // A second Run replaces its badges: one per item in the top frame, not
+    // the first Run's badges plus the second's.
+    const topItems = await env.popup.evaluate(async (k) => ((await chrome.storage.session.get(k))[k] || {}).items || [], `contrast:${tabId}`);
+    const badgeCount = await page.evaluate(() => document.querySelectorAll('#__a11y-overlay [data-a11y-contrast]').length);
+    const frameItems = topItems.filter((it) => /^#frame-(bare-)?text$/.test(it.selector)).length;
+    check('[contrast] a second Run replaces its badges (no pile-up)', badgeCount === topItems.length - frameItems, JSON.stringify({ badgeCount, items: topItems.length, frameItems }));
+
+    // A reopened popup shows the stored table.
+    await env.popup.reload();
+    await env.popup.waitForFunction(() => !document.getElementById('contrast-panel').hidden, null, { timeout: 10000 }).catch(() => {});
+    const reopened = await env.popup.evaluate(() => document.querySelectorAll('#contrast-rows tr').length);
+    check('[contrast] a reopened popup shows the stored table', reopened > 0, String(reopened));
+
+    // Clear all checkers removes the table and the badges.
+    await clickAndWait(env, 'clear-all-checkers', /^Cleared/);
+    const cleared = await env.popup.evaluate(() => document.getElementById('contrast-panel').hidden);
+    check('[contrast] Clear all checkers hides the table', cleared);
+    await page.close();
+
+    // The dark canvas: a <meta name="color-scheme" content="dark"> page with
+    // no backgrounds. #333 text fails there; on a white canvas it would pass.
+    await env.popup.evaluate(() => chrome.storage.local.set({ contrastChecks: { aa: true, aaa: true, apca: true } }));
+    ({ page, tabId } = await openFixture(env, 'contrast-dark.html', 500));
+    await env.popup.evaluate(async (k) => chrome.storage.session.remove(k), `findings:${tabId}`);
+    await clickAndWait(env, 'run-contrast', /^contrast: \d+ findings/);
+    f = await storedFindings(env, tabId, 'contrast');
+    for (const [attr, wcag] of [[null, '1.4.3'], ['data-expect-aaa', '1.4.6'], ['data-expect-apca', 'APCA']]) {
+      for (const e of await expectations(env, tabId, attr)) {
+        const got = severityFor(f, e.sel, wcag);
+        check(`[contrast] contrast-dark.html #${e.id} ${wcag} → ${e.expect}`, got === e.expect, `got ${got}; ${dump(f.filter((x) => x.selector === e.sel))}`);
+      }
+    }
+    await env.popup.evaluate(() => chrome.storage.local.remove('contrastChecks'));
     await page.close();
   }
 

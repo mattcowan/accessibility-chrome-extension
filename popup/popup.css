@@ -430,6 +430,109 @@ code.sel {
   font-size: 11px;
 }
 
+/* Color contrast: the three checks and the results table. */
+.contrast-checks {
+  margin: 0 0 6px;
+  padding: 2px 8px 4px;
+}
+
+.contrast-checks legend {
+  font-size: 11px;
+}
+
+/* 24px rows for the checkboxes (2.5.8). */
+.contrast-checks label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 26px;
+  margin-right: 10px;
+  font-size: 12px;
+}
+
+.contrast-panel {
+  margin: 0 0 8px;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+}
+
+#contrast-summary {
+  margin: 0 0 4px;
+  font-size: 12px;
+}
+
+/* A data table scrolls in its own box at 320px (1.4.10 allows two-axis
+   scrolling for data tables); the box is focusable so a keyboard can scroll. */
+.contrast-scroll {
+  overflow-x: auto;
+}
+
+.contrast-scroll:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+#contrast-table {
+  border-collapse: collapse;
+  font-size: 11px;
+  min-width: 100%;
+}
+
+#contrast-table caption {
+  text-align: left;
+  font-weight: 600;
+  padding-bottom: 2px;
+}
+
+#contrast-table th,
+#contrast-table td {
+  padding: 3px 5px;
+  border-top: 1px solid var(--border);
+  text-align: left;
+  vertical-align: top;
+}
+
+#contrast-table thead th {
+  border-top: 0;
+  white-space: nowrap;
+}
+
+#contrast-table .num {
+  text-align: right;
+  white-space: nowrap;
+}
+
+.contrast-text {
+  max-width: 14em;
+  overflow-wrap: anywhere;
+}
+
+.contrast-reveal {
+  min-height: 22px;
+  margin-top: 2px;
+  padding: 1px 7px;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.swatch {
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  margin-right: 3px;
+  border: 1px solid var(--muted);
+  vertical-align: -2px;
+}
+
+.contrast-colors {
+  white-space: nowrap;
+}
+
+.result-fail { color: var(--fail); font-weight: 700; }
+.result-warn { color: var(--warn); font-weight: 700; }
+.result-review { color: var(--review); font-weight: 700; }
+
 .buttons {
   display: flex;
   flex-wrap: wrap;
@@ -458,4 +561,9 @@ code.sel {
   .badge.clean {
     color: #052e2b;
   }
+
+  /* The light-mode result colors are below 4.5:1 on a dark background. */
+  .result-fail { color: #fca5a5; }
+  .result-warn { color: #fcd34d; }
+  .result-review { color: #cbd5e1; }
 }

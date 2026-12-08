@@ -32,6 +32,8 @@ const LIVE_FILES = [...LIBS, LIVE, 'checkers/live-regions.js'];
 const TABLE_LIB = 'checkers/lib/table.js';
 const TABLE_FILES = ['checkers/lib/resolve.js', TABLE_LIB, 'checkers/tables.js'];
 const CSS_POSITION_FILES = ['checkers/css-position.js'];
+// Color contrast: the math (WCAG ratio, APCA) and the page walk.
+const CONTRAST_FILES = [OVERLAY, 'checkers/lib/contrast.js', 'checkers/contrast.js'];
 // Form-field helpers (group labels, table headers, nearby text) for the three
 // Trusted Tester section 5 tools.
 const FORMS = ['checkers/lib/accname.js', TABLE_LIB, 'checkers/lib/forms.js'];
@@ -317,6 +319,7 @@ const BADGE_BY_TOOL = {
   'form-labels': 'badge-form-labels',
   tables: 'badge-tables',
   'css-position': 'badge-css-position',
+  contrast: 'badge-contrast',
   'error-capture': 'badge-error-capture',
   'input-watcher': 'badge-input-watcher',
   'target-size': 'badge-target-size',
@@ -350,10 +353,11 @@ function renderBadge(tool, findings) {
 }
 
 async function clearFindingsStore() {
-  await chrome.storage.session.remove([findingsKey(), tablesKey()]);
+  await chrome.storage.session.remove([findingsKey(), tablesKey(), contrastKey()]);
   for (const id of Object.values(BADGE_BY_TOOL)) $(id).hidden = true;
   renderReport({ url: tab.url, tools: {} });
   renderTables(null);
+  renderContrast(null);
 }
 
 function allFindings(store) {
@@ -718,6 +722,10 @@ const CHECKERS = [
   // Reads layout, so it runs before text-spacing applies its overrides.
   { id: 'css-position', tool: 'css-position', buttonId: 'run-css-position', kind: 'css-position',
     files: CSS_POSITION_FILES,
+    batchDefault: true },
+  // Reads the page's colors and text sizes, so it too runs before text-spacing.
+  { id: 'contrast', tool: 'contrast', buttonId: 'run-contrast', kind: 'contrast',
+    files: CONTRAST_FILES,
     batchDefault: true },
   { id: 'target-size', tool: 'target-size', buttonId: 'run-target-size', kind: 'simple',
     files: [OVERLAY, 'checkers/target-size.js'], fnName: 'targetSize', allFrames: true,
@@ -1279,6 +1287,194 @@ async function execCssPosition(entry, { draw = true } = {}) {
   return { tool: 'css-position', count: stored.findings.length, note: `${moved} moved, ${changed} out of reading order` };
 }
 
+// ------------------------------------------------------------ Color contrast
+
+// Color contrast (1.4.3 / 1.4.6 / APCA). The three checks are a preference
+// in chrome.storage.local `contrastChecks`, read at Run (a change applies to
+// the next Run). The table (one row per element with a problem) is kept in
+// chrome.storage.session `contrast:${tabId}` = {url, items, checks, stamp},
+// so a reopened popup and the side panel show it.
+const CONTRAST_CHECKS_DEFAULT = { aa: true, aaa: false, apca: true };
+const CONTRAST_CHECK_IDS = { aa: 'contrast-aa', aaa: 'contrast-aaa', apca: 'contrast-apca' };
+const CONTRAST_MAX_ROWS = 300;
+const contrastKey = () => `contrast:${tab.id}`;
+let ownContrastStamp = null;
+
+async function contrastChecks() {
+  const stored = (await chrome.storage.local.get('contrastChecks')).contrastChecks;
+  return { ...CONTRAST_CHECKS_DEFAULT, ...(stored || {}) };
+}
+
+async function initContrastChecks() {
+  const checks = await contrastChecks();
+  for (const [k, id] of Object.entries(CONTRAST_CHECK_IDS)) {
+    const box = $(id);
+    box.checked = !!checks[k];
+    box.addEventListener('change', async () => {
+      const cur = await contrastChecks();
+      cur[k] = box.checked;
+      await chrome.storage.local.set({ contrastChecks: cur });
+      announce('Contrast checks saved. They apply at the next Run.');
+    });
+  }
+}
+
+async function execContrast(entry) {
+  const checks = await contrastChecks();
+  if (!checks.aa && !checks.aaa && !checks.apca) {
+    throw new Error('Turn on at least one contrast check (WCAG AA, WCAG AAA or APCA).');
+  }
+  await inject([...LIBS, ...entry.files], true);
+  const results = await callChecker('contrast', { checks, draw: true }, true);
+  const items = [];
+  const findings = [];
+  let measured = 0;
+  let failed = 0;
+  for (const r of results) {
+    // A null result is a frame whose checker threw (the exec route nulls a
+    // subframe error), not a frame with good contrast.
+    if (!r.result) {
+      failed++;
+      continue;
+    }
+    measured += r.result.measured;
+    items.push(...r.result.items);
+    findings.push(...r.result.findings);
+  }
+  if (failed) {
+    const wcag = checks.aa ? '1.4.3' : checks.aaa ? '1.4.6' : 'APCA';
+    const note = `The contrast check failed in ${failed} frame${failed === 1 ? '' : 's'}, so text there was not checked. Check the text in those frames by hand.`;
+    const page = findings.find((f) => f.selector === '(page)' && f.wcag === wcag);
+    if (page) page.details += ` ${note}`;
+    else findings.push({ tool: 'contrast', wcag, severity: 'review', selector: '(page)', snippet: '', details: note });
+  }
+  ownContrastStamp = `${Date.now()}-${Math.random()}`;
+  const data = { url: tab.url, items, checks, measured, stamp: ownContrastStamp };
+  await chrome.storage.session.set({ [contrastKey()]: data });
+  renderContrast(data);
+  const stored = await storeToolFindings('contrast', findings);
+  return {
+    tool: 'contrast',
+    count: stored.findings.length,
+    note: `${measured} text element${measured === 1 ? '' : 's'} measured, ${items.length} with a problem`,
+  };
+}
+
+const RESULT_TEXT = { pass: 'Pass', fail: 'Fail', warn: 'Below', review: 'Review' };
+
+function resultCell(value) {
+  const td = document.createElement('td');
+  td.textContent = RESULT_TEXT[value] || value;
+  if (value !== 'pass') td.className = `result-${value}`;
+  return td;
+}
+
+function colorCell(fg, bg) {
+  const td = document.createElement('td');
+  td.className = 'contrast-colors';
+  for (const [label, c] of [['Text', fg], ['Background', bg]]) {
+    const line = document.createElement('div');
+    const sw = document.createElement('span');
+    sw.className = 'swatch';
+    sw.style.background = c;
+    sw.setAttribute('aria-hidden', 'true');
+    line.append(sw, `${label} ${c}`);
+    td.appendChild(line);
+  }
+  return td;
+}
+
+// The table holds a Show button per row, so a re-render puts focus back on
+// the same row's button (or on the table's scroll box) when it was inside.
+// `keep` ({selector}) is that focus taken by refreshForActiveTab before its
+// clear, which already moved focus out of the emptied table.
+function renderContrast(data, keep = null) {
+  const panel = $('contrast-panel');
+  const body = $('contrast-rows');
+  if (!data) {
+    panel.hidden = true;
+    body.replaceChildren();
+    return;
+  }
+  const active = document.activeElement;
+  const hadFocus = panel.contains(active) || !!keep;
+  const focusSel = keep ? keep.selector : hadFocus && active.dataset ? active.dataset.selector : null;
+
+  const { items, checks, measured } = data;
+  const cols = [
+    ['Text', ''],
+    ['Colors', ''],
+    ['Size', 'num'],
+    ['Ratio', 'num'],
+    ['APCA Lc', 'num'],
+    ...(checks.aa ? [['AA', '']] : []),
+    ...(checks.aaa ? [['AAA', '']] : []),
+    ...(checks.apca ? [['APCA', '']] : []),
+  ];
+  $('contrast-head').replaceChildren(
+    ...cols.map(([name, cls]) => {
+      const th = document.createElement('th');
+      th.scope = 'col';
+      th.textContent = name;
+      if (cls) th.className = cls;
+      return th;
+    })
+  );
+  const rank = { fail: 0, warn: 1, review: 2 };
+  const sorted = [...items].sort((a, b) => rank[a.severity] - rank[b.severity]);
+  const shown = sorted.slice(0, CONTRAST_MAX_ROWS);
+  const rows = shown.map((it) => {
+    const tr = document.createElement('tr');
+    const th = document.createElement('th');
+    th.scope = 'row';
+    th.className = 'contrast-text';
+    const text = document.createElement('div');
+    text.textContent = it.kind === 'placeholder' ? `Placeholder: ${it.text}` : it.text;
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'secondary contrast-reveal';
+    btn.textContent = 'Show';
+    btn.dataset.selector = it.selector;
+    btn.setAttribute('aria-label', `Show “${it.text}” on the page`);
+    btn.addEventListener('click', () => revealFinding({ selector: it.selector, severity: it.severity }));
+    th.append(text, btn);
+    const size = document.createElement('td');
+    size.className = 'num';
+    size.textContent = `${it.size}px ${it.weight}${it.large ? ' (large)' : ''}`;
+    const ratio = document.createElement('td');
+    ratio.className = 'num';
+    ratio.textContent = `${it.ratio.toFixed(2)}:1${it.unsure ? '?' : ''}`;
+    const lc = document.createElement('td');
+    lc.className = 'num';
+    lc.textContent = `${it.lc}${it.apcaLevel ? ` / ${it.apcaLevel}` : ''}`;
+    tr.append(th, colorCell(it.fg, it.bg), size, ratio, lc);
+    if (checks.aa) tr.appendChild(resultCell(it.result.aa));
+    if (checks.aaa) tr.appendChild(resultCell(it.result.aaa));
+    if (checks.apca) tr.appendChild(resultCell(it.result.apca));
+    return tr;
+  });
+  body.replaceChildren(...rows);
+  const more = items.length - shown.length;
+  $('contrast-summary').textContent =
+    `${measured} text element${measured === 1 ? '' : 's'} measured; ${items.length} with a problem` +
+    (more > 0 ? ` (the first ${CONTRAST_MAX_ROWS} are shown; the report lists all)` : '') +
+    '. "?" = the tool cannot be sure of the colors. APCA Lc shows the value and the level needed.';
+  panel.hidden = false;
+  // No rows: hide the focusable scroll box too, not only the table.
+  const scroll = panel.querySelector('.contrast-scroll');
+  scroll.hidden = !items.length;
+
+  if (hadFocus && !panel.contains(document.activeElement)) {
+    const again = focusSel && [...body.querySelectorAll('.contrast-reveal')].find((b) => b.dataset.selector === focusSel);
+    (again || (scroll.hidden ? $('run-contrast') : scroll)).focus();
+  }
+}
+
+async function renderStoredContrast(keep = null) {
+  const stored = (await chrome.storage.session.get(contrastKey()))[contrastKey()];
+  renderContrast(stored && normUrl(stored.url) === normUrl(tab.url) ? stored : null, keep);
+}
+
 async function refreshCssPositionButtons(markers = pageMarkers()) {
   try {
     const m = await markers;
@@ -1296,6 +1492,7 @@ function execEntry(entry, opts = {}) {
   if (entry.kind === 'auto-update') return execAutoUpdate(entry);
   if (entry.kind === 'tables') return execTables(entry, { draw: !opts.batch });
   if (entry.kind === 'css-position') return execCssPosition(entry, { draw: !opts.batch });
+  if (entry.kind === 'contrast') return execContrast(entry);
   return execChecker(entry);
 }
 
@@ -1970,21 +2167,29 @@ async function refreshForActiveTab() {
   // context: focus is not carried over.
   const sameTab = prevTabId === (tab && tab.id);
   const radio = sameTab && document.activeElement && document.activeElement.closest('#tables-list input[type="radio"]');
+  // Focus on a contrast Show button, or on the table's scroll box.
+  const inContrast = sameTab && $('contrast-panel').contains(document.activeElement);
   let keep = sameTab
-    ? { report: reportFocus($('findings-groups')), table: radio ? { key: radio.dataset.key, value: radio.value } : null }
+    ? {
+        report: reportFocus($('findings-groups')),
+        table: radio ? { key: radio.dataset.key, value: radio.value } : null,
+        contrast: inContrast ? { selector: document.activeElement.dataset.selector || null } : null,
+      }
     : null;
   // Only while focus is still where an older refresh's clear left it, so a
   // tester who has moved on keeps their own focus.
   const leftByClear = [$('report-summary'), document.body].includes(document.activeElement);
-  if (keep && !keep.report && !keep.table && leftByClear && refreshFocus) keep = refreshFocus;
+  if (keep && !keep.report && !keep.table && !keep.contrast && leftByClear && refreshFocus) keep = refreshFocus;
   refreshFocus = keep;
   const reportKey = keep ? keep.report : undefined;
   const tableFocus = keep ? keep.table : null;
+  const contrastFocus = keep ? keep.contrast : null;
   banner('');
   for (const id of Object.values(BADGE_BY_TOOL)) $(id).hidden = true;
   $('batch-progress').textContent = '';
   renderReport({ url: tab && tab.url, tools: {} }, reportKey);
   renderTables(null);
+  renderContrast(null);
   if (restricted) return;
 
   const res = await send({ type: 'getState' });
@@ -1994,6 +2199,8 @@ async function refreshForActiveTab() {
   if (token !== refreshToken) return;
   renderReport(store, reportKey);
   await renderStoredTables(tableFocus);
+  if (token !== refreshToken) return;
+  await renderStoredContrast(contrastFocus);
   if (token !== refreshToken) return;
   refreshFocus = null;
   refreshTextSpacingButton();
@@ -2037,6 +2244,7 @@ async function init() {
   await refreshForActiveTab();
   initBatchSelection(); // once — the selection is a user preference, not per-tab
   initAutoUpdateSeconds(); // likewise
+  initContrastChecks(); // likewise
 
   chrome.runtime.onMessage.addListener((msg, sender) => {
     if (msg && msg.type === 'stateChanged' && tab && msg.tabId === tab.id) {
@@ -2091,6 +2299,10 @@ async function init() {
       const t = tab && changes[`tables:${tab.id}`];
       if (t && !restricted && !(t.newValue && t.newValue.stamp === ownTablesStamp)) {
         renderStoredTables();
+      }
+      const ct = tab && changes[`contrast:${tab.id}`];
+      if (ct && !restricted && !(ct.newValue && ct.newValue.stamp === ownContrastStamp)) {
+        renderStoredContrast();
       }
     });
   }

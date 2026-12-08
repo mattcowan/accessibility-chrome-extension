@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Color Contrast (WCAG 1.4.3 / 1.4.6 / APCA)</title>
+  <style>
+    body { font: 16px/1.5 system-ui, sans-serif; color: #000; background: #fff; margin: 1rem; max-width: 760px; }
+    .case { margin: 0.75rem 0; }
+    code { font-family: monospace; }
+    #ph::placeholder { color: #aaa; opacity: 1; }
+    /* Black at 30% opacity shows as #b3b3b3 (about 2.1:1). */
+    #ph-faded::placeholder { color: #000; opacity: 0.3; }
+    .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+    .stage { position: relative; height: 3rem; }
+    .stage .under { position: absolute; inset: 0; background: #222; }
+    .stage .over { position: relative; z-index: 1; color: #fff; margin: 0; padding: 0.5rem; }
+  </style>
+</head>
+<!-- Every case carries three expectations, with all three checks on:
+     data-expect = WCAG 1.4.3 (AA), data-expect-aaa = 1.4.6 (AAA),
+     data-expect-apca = APCA. A case the tool cannot be sure of gets ONE
+     review, on the first check that is on (1.4.3 here). The values come
+     from checkers/lib/contrast.js (APCA checked against color.js). The
+     descriptive text is black on white, 16px or larger, so it passes all three. -->
+<body>
+  <h1>Color Contrast (WCAG 1.4.3 / 1.4.6 / APCA)</h1>
+  <p>Each line below is one case. Its <code>data-expect</code> attributes give the result.</p>
+  <!-- In the window at load: the overlap is found with elementsFromPoint. -->
+  <div class="stage">
+    <div class="under"></div>
+    <p class="over" id="overlap-top" data-expect="review" data-expect-aaa="pass" data-expect-apca="pass">White text over a dark box that is not its ancestor (in the window).</p>
+  </div>
+  <!-- A control that paints its own opaque background hides what is under
+       it: no overlap review. -->
+  <div class="stage">
+    <div class="under"></div>
+    <button type="button" id="own-bg" style="position:relative;z-index:1;margin:0.5rem;background:#fff;color:#000;font-size:16px;border:1px solid #000"
+      data-expect="pass" data-expect-aaa="pass" data-expect-apca="pass">Own white background over a dark box</button>
+  </div>
+  <!-- A floating label: pointer-events: none keeps it out of
+       elementsFromPoint, so the box test finds the gray field under it. -->
+  <div style="position:relative;width:20rem;margin:0.75rem 0">
+    <input id="float-input" aria-label="First name, with a floating label" value="Ann" style="box-sizing:border-box;width:100%;font-size:16px;background:#ccc;color:#000;padding:1.3rem 0.5rem 0.2rem;border:1px solid #000">
+    <span id="float-label" aria-hidden="true" style="position:absolute;left:0.5rem;top:0.15rem;font-size:12px;color:#555;pointer-events:none"
+      data-expect="review" data-expect-aaa="pass" data-expect-apca="pass">First name</span>
+  </div>
+
+  <h2>Solid colors</h2>
+  <p class="case" id="aa-fail" style="color:#777" data-expect="fail" data-expect-aaa="fail" data-expect-apca="warn">Gray #777 on white, 16px: 4.48:1 fails 4.5:1. Lc 71.1, below Lc 90.</p>
+  <p class="case" id="aa-pass" style="color:#767676" data-expect="pass" data-expect-aaa="fail" data-expect-apca="warn">Gray #767676 on white, 16px: 4.54:1 passes AA, fails AAA. Lc 71.6, below Lc 90.</p>
+  <p class="case" id="black" data-expect="pass" data-expect-aaa="pass" data-expect-apca="pass">Black on white, 16px: 21:1, Lc 106.</p>
+  <p class="case" id="light-on-dark" style="background:#333;color:#fff" data-expect="pass" data-expect-aaa="pass" data-expect-apca="pass">White on #333, 16px: 12.6:1, Lc −102.</p>
+  <p class="case" id="large-pass" style="color:#949494;font-size:24px" data-expect="pass" data-expect-aaa="fail" data-expect-apca="warn">#949494 at 24px: 3.03:1 is large text.</p>
+  <p class="case" id="large-bold" style="color:#949494;font-size:19px;font-weight:700" data-expect="pass" data-expect-aaa="fail" data-expect-apca="warn">#949494 at 19px bold: large text.</p>
+  <p class="case" id="small-bold" style="color:#949494;font-size:18px;font-weight:700" data-expect="fail" data-expect-aaa="fail" data-expect-apca="warn">#949494 at 18px bold: not large text (under 18.66px).</p>
+  <p class="case" id="large-apca-pass" style="color:#595959;font-size:24px" data-expect="pass" data-expect-aaa="pass" data-expect-apca="pass">#595959 at 24px: 7:1, Lc 84 (needs Lc 60).</p>
+  <p class="case" id="tiny" style="font-size:12px" data-expect="pass" data-expect-aaa="pass" data-expect-apca="warn">Black at 12px: smaller than any APCA level.</p>
+  <p class="case" id="srgb-func" style="color:color(srgb 0.5 0.5 0.5)" data-expect="fail" data-expect-aaa="fail" data-expect-apca="warn">color(srgb 0.5 0.5 0.5) is #808080: 3.95:1.</p>
+  <p class="case">Black text with <span id="inline-low" style="color:#aaa" data-expect="fail" data-expect-aaa="fail" data-expect-apca="warn">a light gray span</span> inside it.</p>
+
+  <h2>Transparency</h2>
+  <p class="case" id="alpha-text" style="color:rgba(0,0,0,0.4)" data-expect="fail" data-expect-aaa="fail" data-expect-apca="warn">Black at 40% alpha blends to #999: 2.85:1.</p>
+  <div style="background:rgba(0,0,0,0.6)">
+    <p class="case" id="alpha-bg" style="color:#555" data-expect="fail" data-expect-aaa="fail" data-expect-apca="warn">#555 on black at 60% over white (#666): 1.3:1.</p>
+  </div>
+  <p class="case" id="opacity" style="opacity:0.4" data-expect="fail" data-expect-aaa="fail" data-expect-apca="warn">Black text in an element with opacity 0.4 (#999): 2.85:1.</p>
+  <div style="background:#fff;opacity:0.5">
+    <p class="case" id="faded-card" data-expect="fail" data-expect-aaa="fail" data-expect-apca="warn">Black on a white card at opacity 0.5, over white: the text shows as #808080 (3.95:1).</p>
+  </div>
+  <p class="case" id="transparent" style="color:transparent" data-expect="pass" data-expect-aaa="pass" data-expect-apca="pass">Transparent text shows nothing.</p>
+
+  <h2>The tool cannot be sure (review)</h2>
+  <p class="case" id="gradient" style="background:linear-gradient(90deg,#000,#fff);color:#fff;padding:0.25rem" data-expect="review" data-expect-aaa="pass" data-expect-apca="pass">White text on a gradient.</p>
+  <p class="case" id="gradient-text" style="display:inline-block;font-size:20px;background:linear-gradient(90deg,#eee,#fff);-webkit-background-clip:text;background-clip:text;-webkit-text-fill-color:transparent" data-expect="review" data-expect-aaa="pass" data-expect-apca="pass">Gradient text: a near-white background clipped to the glyphs, with a transparent fill.</p>
+  <p class="case" id="shadow" style="color:#fff;text-shadow:0 0 3px #000,0 0 3px #000" data-expect="review" data-expect-aaa="pass" data-expect-apca="pass">White text with a dark text shadow.</p>
+  <p class="case" id="filter" style="color:#fff;background:#fff;filter:invert(1)" data-expect="review" data-expect-aaa="pass" data-expect-apca="pass">White on white, inverted by a CSS filter.</p>
+
+  <h2>Not checked</h2>
+  <p class="case" id="hidden" style="display:none;color:#eee" data-expect="pass" data-expect-aaa="pass" data-expect-apca="pass">Hidden text.</p>
+  <p class="case">Visible text and <span id="sr-only" class="sr-only" style="color:#eee" data-expect="pass" data-expect-aaa="pass" data-expect-apca="pass">screen-reader-only text</span>.</p>
+  <p class="case"><button type="button" id="disabled" disabled style="color:#ccc;background:#fff" data-expect="pass" data-expect-aaa="pass" data-expect-apca="pass">Disabled button</button></p>
+
+  <h2>Fields, shadow roots and frames</h2>
+  <p class="case">
+    <label for="ph">Search the page</label>
+    <input id="ph" type="search" placeholder="Type a word" style="font-size:16px;color:#000;background:#fff" data-expect="fail" data-expect-aaa="fail" data-expect-apca="warn">
+  </p>
+  <p class="case">
+    <label for="ph-faded">Faded placeholder</label>
+    <input id="ph-faded" type="text" placeholder="Black at 30% opacity" style="font-size:16px;color:#000;background:#fff" data-expect="fail" data-expect-aaa="fail" data-expect-apca="warn">
+  </p>
+  <p class="case">
+    <label for="notes">Notes</label>
+    <textarea id="notes" style="font-size:16px;color:#bbb;background:#fff" data-expect="fail" data-expect-aaa="fail" data-expect-apca="warn">Light gray text in a textarea.</textarea>
+  </p>
+  <p class="case">
+    <label for="size">Size</label>
+    <select id="size" style="font-size:16px;color:#bbb;background:#fff" data-expect="fail" data-expect-aaa="fail" data-expect-apca="warn"><option>Light gray option</option></select>
+  </p>
+  <p class="case">
+    <input type="submit" id="submit-default" form="nowhere" style="font-size:16px;color:#ccc;background:#fff;border:1px solid #000" data-expect="fail" data-expect-aaa="fail" data-expect-apca="warn">
+  </p>
+  <fieldset class="case" disabled>
+    <legend id="disabled-legend" style="color:#aaa" data-expect="fail" data-expect-aaa="fail" data-expect-apca="warn">A legend in a disabled fieldset is still checked</legend>
+    <label for="disabled-field">Disabled field</label>
+    <input id="disabled-field" value="Light gray value" style="color:#ccc;background:#fff;font-size:16px" data-expect="pass" data-expect-aaa="pass" data-expect-apca="pass">
+  </fieldset>
+  <div class="case" id="shadow-host"></div>
+  <iframe id="frame" title="Frame with low-contrast text" style="width:100%;height:4rem;border:1px solid #000"
+    srcdoc="<!DOCTYPE html><html lang='en'><title>Frame</title><body style='font:16px system-ui;background:#fff;color:#000'><p id='frame-text' style='color:#aaa'>Light gray text in a frame.</p></body></html>"></iframe>
+  <!-- No background in the frame: the parent page shows through, so the
+       tool cannot know the background (review, checked by the E2E script). -->
+  <iframe id="frame-bare" title="Frame with no background" style="width:100%;height:4rem;border:1px solid #000"
+    srcdoc="<!DOCTYPE html><html lang='en'><title>Bare frame</title><body style='font:16px system-ui;color:#000'><p id='frame-bare-text'>Black text in a frame with no background.</p></body></html>"></iframe>
+
+  <h2>Outside the window</h2>
+  <p>The space below puts the next case outside the window when the page loads.</p>
+  <div style="height:150vh"></div>
+  <!-- Outside the window: elementsFromPoint cannot see it, so the overlap is
+       found by the box test against positioned elements that paint. -->
+  <div class="stage">
+    <div class="under"></div>
+    <p class="over" id="overlap-below" data-expect="review" data-expect-aaa="pass" data-expect-apca="pass">White text over a dark box that is not its ancestor (outside the window).</p>
+  </div>
+  <!-- A white card over a dark decorative layer: the card's own background
+       covers the layer, so the result is the same as in the window (pass). -->
+  <section style="position:relative;padding:1rem">
+    <div style="position:absolute;inset:0;background:#123"></div>
+    <div style="position:relative;background:#fff;padding:0.5rem">
+      <p id="card-below" style="margin:0" data-expect="pass" data-expect-aaa="pass" data-expect-apca="pass">Black text on a white card over a dark layer (outside the window).</p>
+    </div>
+  </section>
+
+  <script>
+    // The shadow root's paragraph is checked by the E2E script directly
+    // ("#shadow-host >>> p"): data-expect cannot reach into a shadow root.
+    const root = document.getElementById('shadow-host').attachShadow({ mode: 'open' });
+    root.innerHTML = '<p style="color:#aaa;margin:0">Light gray text in a shadow root.</p>';
+  </script>
+</body>
+</html>

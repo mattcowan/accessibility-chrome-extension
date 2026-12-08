@@ -44,7 +44,7 @@ bundler, no TypeScript**. Loaded unpacked from the repo root.
   per-tab (after navigating, the toolbar icon must be clicked to re-grant).
 - `checkers/*.js` — injected as CLASSIC scripts (not modules) into the page's isolated
   world. Injection order: `checkers/lib/selector.js`, `checkers/lib/findings.js`,
-  (optional `overlay.js` / `accname.js` / `mechanism.js` / `table.js` / `forms.js` / `live.js`), then the checker file.
+  (optional `overlay.js` / `accname.js` / `mechanism.js` / `table.js` / `forms.js` / `live.js` / `contrast.js`), then the checker file.
   `checkers/lib/resolve.js` (`__a11yResolve`) is the exact inverse of selector.js's
   `" >>> "` shadow-path format — used by the popup's click-a-finding reveal /
   highlight-all; keep the two formats consistent. `checkers/live-regions.js` is a
@@ -271,6 +271,53 @@ bundler, no TypeScript**. Loaded unpacked from the repo root.
   LONGHAND at a time (the `grid-area` shorthand reads '' when the page set only
   `grid-column` inline, and restoring '' would wipe it — peer review 2026-10-16); a scan
   while linearized undoes it, measures, and re-applies; hide ends it.
+- `checkers/contrast.js` (1.4.3 `fail`, 1.4.6 `fail`, APCA `warn` with wcag `'APCA'`;
+  registry `kind: 'contrast'`, allFrames, batchable, after css-position and before
+  text-spacing) — `{checks: {aa, aaa, apca}, draw}` → `{items, findings, measured,
+  truncated}`. The checks are `chrome.storage.local` `contrastChecks` (default AA +
+  APCA), read at Run; the popup table is session `contrast:${tabId}` = `{url, items,
+  checks, measured, stamp}` (stamp: the side panel re-renders only a table it did not
+  store, as Tables does). The math is `checkers/lib/contrast.js` (`__a11yContrast`, no
+  DOM except the canvas color fallback, so verify.mjs loads it with `vm`): WCAG 2.2
+  luminance (0.04045), ratio NOT rounded before the comparison; APCA is OUR OWN code
+  for 0.0.98G-4g with the SA98G constants unchanged — never copy `apca-w3` (custom
+  license: non-commercial, web content only), and the name "APCA" may only be used for
+  a correct implementation, so keep the `[contrast]` known-value checks (−68.541 is
+  apca-w3's README sample; the code matched color.js exactly on 2000 random pairs,
+  2026-12-07). APCA levels are from "APCA in a Nutshell" (Lc 45/60/75/90 minimum size
+  per weight; a weight between two listed ones uses the lighter one's size), NOT the
+  apca-w3 lookup table. Background = the element's and its composed ancestors' background
+  colors blended until one is opaque, else white. Opacity below that background fades
+  the text into it; opacity on it or above it fades text AND background together into
+  what is behind the outermost faded element (`backgroundFrom`) — a card at opacity 0.9
+  is computed, not reviewed (motion.html's fading cards gave 4 needless reviews).
+  Anything that makes the colors uncertain (background image/gradient, filter or blend
+  mode on ANY ancestor, text-shadow/stroke, background-clip:text, opacity over a
+  semi-transparent layer inside the faded group or over a painted layer between the
+  background and the faded element, another painting element under the text) → ONE
+  `review` on the first enabled check, never a fail and never a skip (WAVE skips these;
+  gradient text has a TRANSPARENT fill, so the transparent-text skip must not apply when
+  a clipped background or a stroke paints the glyphs). No opaque background up to the
+  root → `canvasColor`: white, or Chrome's dark Canvas `rgb(18,18,18)` when the used
+  scheme is dark — read the computed `color-scheme`, and the `<meta name="color-scheme">`
+  when it reads `normal` (the meta does NOT show in the computed property; both verified
+  2026-12-07); in a subframe → review (an iframe's canvas is transparent). Overlap:
+  `elementsFromPoint` at the first text line's center in the window, stopping at the
+  base (opaque background) element — also when the base IS the text element, where it
+  sits at index `at`; outside the window, and for `pointer-events: none` text (left out
+  of `elementsFromPoint`: floating labels), `boxOverlap`: the first line against every
+  painting element that is not fixed/sticky (not only positioned ones: css-position.html's
+  hero has a normal-flow `<img>` under absolute text) and is INSIDE the base, so both
+  paths agree whatever the scroll position. Hidden text (checkVisibility with opacity,
+  screen-reader-only clip walked up to — not including — body, outside the root's
+  scrollable area measured from the root box, RTL-aware — never `x + scrollX < 0`),
+  transparent text, disabled CONTROLS (`button/input/select/textarea:disabled`,
+  `aria-disabled`) and their labels — not all text in a `<fieldset disabled>` — and
+  anything in `<svg>` (painted by `fill`) are skipped. Sources: own text nodes, input
+  values (submit/reset with no value show "Submit"/"Reset"), `<textarea>` as a field (its
+  text node has no client rects), a single-row `<select>`'s selected option, and the
+  placeholder (`getComputedStyle(input, '::placeholder')`, its `opacity` blended in). A
+  Run removes its own badges first (`data-a11y-contrast`) and leaves other checkers'.
 - `checkers/form-labels.js` (1.3.1 / TT 5.C, registry `kind: 'simple'`, allFrames,
   batchable) — group with no group label is `fail`, `review` when a member has
   aria-describedby, every member has table headers (bulk select), or a member's
@@ -478,7 +525,7 @@ bundler, no TypeScript**. Loaded unpacked from the repo root.
   with sound, and `--all` runs both. The `[#15]` activation guard stays in the
   default run: it reads `hasBeenActive` and `play()` rejection, which muting does
   not change. Run `--audio` only when the user says sound is OK, and before handing
-  over a change to `audio-check.js`, `audio-hook.js`, `mechanism.js` or Reload and record. 457 checks on 2026-10-20 after the #6 popup fixes, their peer review and PR #35 round 1: 406 in the default (muted) run (+20 `[popup #6]`) + 51 with `--audio`. 437 checks on 2026-10-19 after CSS positioning (#29, +50) and four PR #30 review rounds: 386 in the default (muted) run + 51 with `--audio` (the audio count is from before the reviews; no audio code changed). `[locator] reopened popup shows "Stop locator"` failed once and passed on the re-run — a timing flake in the popup-reload wait. All `[#15]` checks failing at once, "fresh page" included, means the page got real input: the browsers are headed and take focus, so a click or keystroke from someone using the machine gives activation. Re-run with hands off. 387 checks on 2026-10-15 after the #27 peer review (377 after the Tables checker, +102); 275 on 2026-10-09 after the PR #26 review (267 before it, 249 before the earlier review rounds; 208 before, 123 before the TT section 5 tools, 58 before #20). It stages
+  over a change to `audio-check.js`, `audio-hook.js`, `mechanism.js` or Reload and record. 540 checks in the default (muted) run on 2026-12-07 after the color contrast checker and its review (+134 `[contrast]`). 457 checks on 2026-10-20 after the #6 popup fixes, their peer review and PR #35 round 1: 406 in the default (muted) run (+20 `[popup #6]`) + 51 with `--audio`. 437 checks on 2026-10-19 after CSS positioning (#29, +50) and four PR #30 review rounds: 386 in the default (muted) run + 51 with `--audio` (the audio count is from before the reviews; no audio code changed). `[locator] reopened popup shows "Stop locator"` failed once and passed on the re-run — a timing flake in the popup-reload wait. All `[#15]` checks failing at once, "fresh page" included, means the page got real input: the browsers are headed and take focus, so a click or keystroke from someone using the machine gives activation. Re-run with hands off. 387 checks on 2026-10-15 after the #27 peer review (377 after the Tables checker, +102); 275 on 2026-10-09 after the PR #26 review (267 before it, 249 before the earlier review rounds; 208 before, 123 before the TT section 5 tools, 58 before #20). It stages
   a copy of the extension with `host_permissions: ["<all_urls>"]` added (in the OS temp
   folder), launches `chromium.launchPersistentContext` with `--load-extension`, opens
   `chrome-extension://<id>/popup/popup.html` in a tab, and drives the real popup buttons,

@@ -32,6 +32,7 @@ Each mode applies to one tab, through the Chrome DevTools Protocol:
 | [Form labels](docs/checkers.md#form-labels) | 1.3.1 (5.C) | Group labels, required cues, and repeated field names. |
 | [Tables](docs/checkers.md#tables) | 1.3.1 (section 14) | Data and layout tables and their header markup. |
 | [CSS positioning](docs/checkers.md#css-positioning) | 1.3.2 (15.B) | Content that CSS shows out of reading order. |
+| [Color contrast](docs/checkers.md#color-contrast) | 1.4.3, 1.4.6, APCA | Text with low contrast against its background, as a WCAG ratio and as an APCA Lc value. |
 | [Error capture](docs/checkers.md#error-capture) | 3.3.1, 3.3.3 (5.F, 5.G) | What a form shows after you submit bad data. |
 | [Input watcher](docs/checkers.md#input-watcher) | 3.2.2, 4.1.2 (5.D, 5.E) | Changes of context that a form field causes. |
 | [Target size](docs/checkers.md#target-size) | 2.5.8 | Targets smaller than 24 × 24 CSS pixels. |

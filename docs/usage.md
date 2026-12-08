@@ -29,6 +29,7 @@ Each checker row that can run in a batch has a checkbox. **Run selected** runs t
 - The hover row has two checkboxes. **static** is a fast CSS analysis that reports the candidates it did not probe as `review`. **probe** is the full pointer probe. It is slow and moves the real mouse, so it is off by default. **probe** includes **static**.
 - At the end of a batch, the text spacing analysis removes its spacing overrides, so they cannot change the results of other checkers. The text spacing button in its own row leaves them applied.
 - Tables does not draw its overlay in a batch. If the overlay is already on, the batch updates it.
+- Color contrast runs before the text spacing analysis, because the spacing overrides change the text layout.
 - The tools that start and stop are not in the batch: text spacing apply and remove, the accessible-name inspector, the live-regions monitor, the focus locator, error capture, and the input watcher. Audio **Reload and record** is not in the batch either, because it reloads the page.
 
 ## Report
