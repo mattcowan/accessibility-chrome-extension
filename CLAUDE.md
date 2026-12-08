@@ -273,7 +273,8 @@ bundler, no TypeScript**. Loaded unpacked from the repo root.
   while linearized undoes it, measures, and re-applies; hide ends it.
 - `checkers/reflow-scan.js` (1.4.10) and `checkers/text-spacing.js` (1.4.12) skip
   the extension's own page layers (`isTool`: `[id^="__a11y"]`, `.__a11y-live-panel`,
-  the same test forms.js/table.js/auto-update.js use). Overlay boxes keep the page
+  the same test forms.js/table.js/auto-update.js use — five copies with no build step,
+  so a change to the test changes all five). Overlay boxes keep the page
   position they were drawn at, so after the 320 px override they read as 1.4.10
   fails (#31). Skipped, not hidden during the measurement: hiding restyles a
   layer the tester turned on, and the overlays' own observers would see it. A badge
