@@ -41,7 +41,7 @@ node tools/headless-run/run.mjs test-pages/reflow.html --reflow 320 --checkers r
 
 ### Options
 
-- `<url|file>` (required): an `http` or `https` URL, or a local HTML file. Extensions cannot run on `file://` pages, so the command serves the file's folder over `http://127.0.0.1` on a free port. The `url` of each finding then has that address.
+- `<url|file>` (required): an `http` or `https` URL, or a local HTML file. Extensions cannot run on `file://` pages, so the command serves the file's folder over `http://127.0.0.1` on a free port. The `url` of each finding then has that address. While the command runs, any program on this computer can read the files in that folder. Do not point it at a folder that holds secrets.
 - `--checkers id,id`: the checkers to run. They always run in the popup's batch order. With no `--checkers`, the command runs the checkers that are ticked by default in **Run selected**. An unknown id gives an error that lists the valid ids. `--help` lists them too.
 - `--reduced-motion`: turn on `prefers-reduced-motion: reduce` before the checkers run.
 - `--reflow 320` or `--reflow 320zoom`: turn on the Reflow test viewport before the checkers run. The `reflow` checker needs it. With no `--checkers`, the `reflow` checker runs only when you give `--reflow`, as in the popup.

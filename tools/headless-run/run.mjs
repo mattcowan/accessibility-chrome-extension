@@ -48,7 +48,8 @@ class UsageError extends Error {}
 // The batch checkers and their "Run selected" defaults, read from the
 // CHECKERS registry in popup.js (the one source; checked again against the
 // popup's checkboxes at run time). Each entry starts with `id:` and ends with
-// `batchDefault:`.
+// `batchDefault:`. A new field between them is safe (wcag, criteria); moving
+// `id:` or `batchDefault:` breaks the read.
 function readRegistry() {
   const src = fs.readFileSync(path.join(REPO, 'popup', 'popup.js'), 'utf8');
   const block = src.match(/\nconst CHECKERS = \[([\s\S]*?)\n\];/);
@@ -253,7 +254,9 @@ function addRunError(findings, err, url, timestamp) {
     ? `The ${err.tool} check did not run (${err.error}). Check WCAG ${err.wcag} by hand, or run it again.`
     : `The ${err.tool} check failed, so the page was not checked for it: ${err.error.replace(/\.?$/, '.')} ` +
       `Run it again, or check WCAG ${err.wcag} by hand.`;
-  const page = findings.find((f) => f.tool === err.tool && f.selector === '(page)');
+  // Same tool AND criterion, as the popup's addPageNote: motion can already
+  // have a 2.3.3 '(page)' finding, and this note is the entry's 2.2.2.
+  const page = findings.find((f) => f.tool === err.tool && f.wcag === err.wcag && f.selector === '(page)');
   if (page) page.details += ` ${details}`;
   else {
     findings.push({
