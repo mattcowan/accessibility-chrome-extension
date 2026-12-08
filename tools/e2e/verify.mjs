@@ -1078,8 +1078,16 @@ async function silentSections() {
       f.some((x) => x.selector.startsWith('#shadow-host >>> ') && x.wcag === '1.4.3' && x.severity === 'fail'), dump(f));
     check('[contrast] text in a frame fails 1.4.3',
       f.some((x) => x.selector === '#frame-text' && x.wcag === '1.4.3' && x.severity === 'fail'), dump(f));
-    check('[contrast] text in a frame with no background is a review (the parent page shows through)',
-      f.some((x) => x.selector === '#frame-bare-text' && x.wcag === '1.4.3' && x.severity === 'review'), dump(f.filter((x) => x.selector === '#frame-bare-text')));
+    // A frame with no background: ONE (page) review for the frame, not a
+    // review per text; the table still lists the element, marked '?'.
+    const pageNotes = f.filter((x) => x.selector === '(page)');
+    check('[contrast] a frame with no background gives one (page) review, not one per text',
+      pageNotes.length === 1 && pageNotes[0].wcag === '1.4.3' && pageNotes[0].severity === 'review' && /no background/.test(pageNotes[0].details) &&
+        !f.some((x) => x.selector === '#frame-bare-text'),
+      dump([...pageNotes, ...f.filter((x) => x.selector === '#frame-bare-text')]));
+    const bareRow = (await env.popup.evaluate(async (k) => ((await chrome.storage.session.get(k))[k] || {}).items || [], `contrast:${tabId}`))
+      .find((it) => it.selector === '#frame-bare-text');
+    check('[contrast] the table lists the bare frame\'s text, marked unsure', !!bareRow && bareRow.unsure === true, JSON.stringify(bareRow));
     check('[contrast] a review case gives ONE finding (on 1.4.3), not one per check',
       f.filter((x) => x.selector === '#gradient').length === 1, dump(f.filter((x) => x.selector === '#gradient')));
     check('[contrast] the report keeps the existing CSV columns', f.every((x) => Object.keys(x).sort().join() === 'details,selector,severity,snippet,status,timestamp,tool,url,wcag'), Object.keys(f[0] || {}).join());

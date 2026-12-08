@@ -286,22 +286,31 @@ bundler, no TypeScript**. Loaded unpacked from the repo root.
   apca-w3's README sample; the code matched color.js exactly on 2000 random pairs,
   2026-12-07). APCA levels are from "APCA in a Nutshell" (Lc 45/60/75/90 minimum size
   per weight; a weight between two listed ones uses the lighter one's size), NOT the
-  apca-w3 lookup table. Background = the element's and its composed ancestors' background
+  apca-w3 lookup table. Text smaller or thinner than every listed size is judged against
+  Lc 90 (`needLc`; decided by Matt 2026-12-08 — a warn on every small text whatever its
+  contrast was a typography rule, not a contrast verdict). Background = the element's and its composed ancestors' background
   colors blended until one is opaque, else white. Opacity below that background fades
   the text into it; opacity on it or above it fades text AND background together into
   what is behind the outermost faded element (`backgroundFrom`) — a card at opacity 0.9
   is computed, not reviewed (motion.html's fading cards gave 4 needless reviews).
   Anything that makes the colors uncertain (background image/gradient, filter or blend
-  mode on ANY ancestor, text-shadow/stroke, background-clip:text, opacity over a
-  semi-transparent layer inside the faded group or over a painted layer between the
-  background and the faded element, another painting element under the text) → ONE
-  `review` on the first enabled check, never a fail and never a skip (WAVE skips these;
+  mode on ANY ancestor, background-clip:text, opacity over a semi-transparent layer
+  inside the faded group or over a painted layer between the background and the faded
+  element, another painting element under the text) → ONE `review`, ALWAYS keyed
+  `1.4.3` whatever checks are on (a key that followed the checkboxes reset the diff
+  history when they changed — PR #44 review). text-shadow/stroke are "soft" reasons
+  (`colors.soft`): a review only when the measured colors fail an enabled check (a 21:1
+  pair with a faint shadow is noise). Never a fail and never a skip (WAVE skips these;
   gradient text has a TRANSPARENT fill, so the transparent-text skip must not apply when
   a clipped background or a stroke paints the glyphs). No opaque background up to the
   root → `canvasColor`: white, or Chrome's dark Canvas `rgb(18,18,18)` when the used
   scheme is dark — read the computed `color-scheme`, and the `<meta name="color-scheme">`
   when it reads `normal` (the meta does NOT show in the computed property; both verified
-  2026-12-07); in a subframe → review (an iframe's canvas is transparent). Overlap:
+  2026-12-07); in a subframe → the `FRAME_BARE` reason (an iframe's canvas is
+  transparent), which the run folds into ONE `(page)` review per frame (a widget frame
+  gave a review per text); the table keeps those rows with `unsure`. The popup merges
+  every frame's `(page)` notes (bare frame, element cap, failed frames) into one
+  `contrast|1.4.3|(page)` finding. Overlap:
   `elementsFromPoint` at the first text line's center in the window, stopping at the
   base (opaque background) element — also when the base IS the text element, where it
   sits at index `at`; outside the window, and for `pointer-events: none` text (left out
@@ -311,13 +320,16 @@ bundler, no TypeScript**. Loaded unpacked from the repo root.
   paths agree whatever the scroll position. Hidden text (checkVisibility with opacity,
   screen-reader-only clip walked up to — not including — body, outside the root's
   scrollable area measured from the root box, RTL-aware — never `x + scrollX < 0`),
-  transparent text, disabled CONTROLS (`button/input/select/textarea:disabled`,
-  `aria-disabled`) and their labels — not all text in a `<fieldset disabled>` — and
+  transparent text, disabled CONTROLS (`button/input/select/textarea:disabled`, and
+  `aria-disabled="true"` only on an element that matches a control selector) and their
+  labels — not all text in a `<fieldset disabled>` or an `aria-disabled` wrapper — and
   anything in `<svg>` (painted by `fill`) are skipped. Sources: own text nodes, input
   values (submit/reset with no value show "Submit"/"Reset"), `<textarea>` as a field (its
   text node has no client rects), a single-row `<select>`'s selected option, and the
   placeholder (`getComputedStyle(input, '::placeholder')`, its `opacity` blended in). A
-  Run removes its own badges first (`data-a11y-contrast`) and leaves other checkers'.
+  Run removes its own badges first (`data-a11y-contrast`) and leaves other checkers', and
+  draws the new ones AFTER the measuring loop (a badge write between layout reads forces
+  a relayout per element).
 - `checkers/form-labels.js` (1.3.1 / TT 5.C, registry `kind: 'simple'`, allFrames,
   batchable) — group with no group label is `fail`, `review` when a member has
   aria-describedby, every member has table headers (bulk select), or a member's
@@ -525,7 +537,7 @@ bundler, no TypeScript**. Loaded unpacked from the repo root.
   with sound, and `--all` runs both. The `[#15]` activation guard stays in the
   default run: it reads `hasBeenActive` and `play()` rejection, which muting does
   not change. Run `--audio` only when the user says sound is OK, and before handing
-  over a change to `audio-check.js`, `audio-hook.js`, `mechanism.js` or Reload and record. 540 checks in the default (muted) run on 2026-12-07 after the color contrast checker and its review (+134 `[contrast]`). 457 checks on 2026-10-20 after the #6 popup fixes, their peer review and PR #35 round 1: 406 in the default (muted) run (+20 `[popup #6]`) + 51 with `--audio`. 437 checks on 2026-10-19 after CSS positioning (#29, +50) and four PR #30 review rounds: 386 in the default (muted) run + 51 with `--audio` (the audio count is from before the reviews; no audio code changed). `[locator] reopened popup shows "Stop locator"` failed once and passed on the re-run — a timing flake in the popup-reload wait. All `[#15]` checks failing at once, "fresh page" included, means the page got real input: the browsers are headed and take focus, so a click or keystroke from someone using the machine gives activation. Re-run with hands off. 387 checks on 2026-10-15 after the #27 peer review (377 after the Tables checker, +102); 275 on 2026-10-09 after the PR #26 review (267 before it, 249 before the earlier review rounds; 208 before, 123 before the TT section 5 tools, 58 before #20). It stages
+  over a change to `audio-check.js`, `audio-hook.js`, `mechanism.js` or Reload and record. 553 checks in the default (muted) run on 2026-12-08 after the color contrast checker and two review rounds (+147 `[contrast]`). 457 checks on 2026-10-20 after the #6 popup fixes, their peer review and PR #35 round 1: 406 in the default (muted) run (+20 `[popup #6]`) + 51 with `--audio`. 437 checks on 2026-10-19 after CSS positioning (#29, +50) and four PR #30 review rounds: 386 in the default (muted) run + 51 with `--audio` (the audio count is from before the reviews; no audio code changed). `[locator] reopened popup shows "Stop locator"` failed once and passed on the re-run — a timing flake in the popup-reload wait. All `[#15]` checks failing at once, "fresh page" included, means the page got real input: the browsers are headed and take focus, so a click or keystroke from someone using the machine gives activation. Re-run with hands off. 387 checks on 2026-10-15 after the #27 peer review (377 after the Tables checker, +102); 275 on 2026-10-09 after the PR #26 review (267 before it, 249 before the earlier review rounds; 208 before, 123 before the TT section 5 tools, 58 before #20). It stages
   a copy of the extension with `host_permissions: ["<all_urls>"]` added (in the OS temp
   folder), launches `chromium.launchPersistentContext` with `--load-extension`, opens
   `chrome-extension://<id>/popup/popup.html` in a tab, and drives the real popup buttons,

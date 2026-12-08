@@ -135,9 +135,14 @@ if (!globalThis.__a11yContrastCheck) {
     // 1.4.3 does not apply to inactive user interface components: a disabled
     // control and its label. Other text in a <fieldset disabled> (its legend,
     // help text) is not a control and is still checked.
-    const DISABLED_CONTROL = 'button:disabled, input:disabled, select:disabled, textarea:disabled, [aria-disabled="true"]';
+    // aria-disabled counts only on a control (a wrapper div with
+    // aria-disabled="true" around a form section is not an inactive component).
+    const DISABLED_CONTROL = 'button:disabled, input:disabled, select:disabled, textarea:disabled';
+    const ARIA_CONTROL = `${F.INTERACTIVE_SELECTOR}, [role="textbox"], [role="combobox"], [role="slider"], [role="spinbutton"], [role="menuitemcheckbox"], [role="menuitemradio"]`;
     function disabled(el) {
       if (el.closest(DISABLED_CONTROL)) return true;
+      const aria = el.closest('[aria-disabled="true"]');
+      if (aria && aria.matches(ARIA_CONTROL)) return true;
       const label = el.closest('label');
       return !!(label && label.control && label.control.disabled);
     }
@@ -145,6 +150,9 @@ if (!globalThis.__a11yContrastCheck) {
     // -------------------------------------------------------- the colors
 
     const DARK_CANVAS = { r: 18, g: 18, b: 18, a: 1 }; // Chrome's dark Canvas (verified 2026-12-07)
+    // The reason a subframe's canvas gives: the run loop folds every text
+    // with it into one '(page)' review per frame.
+    const FRAME_BARE = 'the frame has no background of its own, so the page behind the frame shows through';
 
     // The color under everything when no element paints an opaque background:
     // the browser's canvas, which is dark when the page's used color scheme is
@@ -153,7 +161,7 @@ if (!globalThis.__a11yContrastCheck) {
     // the canvas is usually transparent: the parent page shows through.
     function canvasColor(unsure) {
       if (window !== window.top) {
-        unsure.push('the frame has no background of its own, so the page behind the frame shows through');
+        unsure.push(FRAME_BARE);
         return WHITE;
       }
       let scheme = getComputedStyle(document.documentElement).colorScheme || 'normal';
@@ -185,9 +193,13 @@ if (!globalThis.__a11yContrastCheck) {
         const op = parseFloat(pseudo.opacity);
         if (op < 1) fg = { ...fg, a: fg.a * op };
       }
-      if (pseudo.textShadow && pseudo.textShadow !== 'none') unsure.push('it has a text shadow');
+      // "Soft" reasons: a shadow or stroke matters only when the measured
+      // colors fail (the run loop decides). A stroke on a transparent fill
+      // measures as text on its own background, which fails, so it stays.
+      const soft = [];
+      if (pseudo.textShadow && pseudo.textShadow !== 'none') soft.push('it has a text shadow');
       const stroke = parseFloat(pseudo.webkitTextStrokeWidth) > 0;
-      if (stroke) unsure.push('it has a text stroke');
+      if (stroke) soft.push('it has a text stroke');
       const clipText = style.backgroundClip === 'text' || style.webkitBackgroundClip === 'text';
       if (clipText) unsure.push('its color comes from a background clipped to the text');
       const painted = stroke || clipText;
@@ -272,7 +284,7 @@ if (!globalThis.__a11yContrastCheck) {
           }
         }
       }
-      return { fg: fgOut, rawAlpha: fg.a * opacity, painted, bg, baseEl, unsure };
+      return { fg: fgOut, rawAlpha: fg.a * opacity, painted, bg, baseEl, unsure, soft };
     }
 
     // The opaque color that the background layers from `start` up make (the
@@ -393,6 +405,8 @@ if (!globalThis.__a11yContrastCheck) {
       collectSources(document, sources);
       let measured = 0;
       let truncated = false;
+      let bareCount = 0;
+      const toDraw = [];
       const run = { painters: null };
       // A new Run replaces this checker's badges (a fixed color must not keep
       // its old fail badge); other checkers' badges stay.
@@ -425,31 +439,53 @@ if (!globalThis.__a11yContrastCheck) {
         const ratio = C.wcagRatio(colors.fg, colors.bg);
         const lc = C.apcaLc(colors.fg, colors.bg);
         const level = C.apcaLevel(size, weight);
+        // Text smaller or thinner than every size APCA lists is judged
+        // against Lc 90, the highest listed level (decided by Matt
+        // 2026-12-08): a warn on every 12px footnote, whatever its contrast,
+        // was a typography rule, not a contrast verdict.
+        const needLc = level.lc === null ? 90 : level.lc;
         const what = src.kind === 'placeholder' ? 'Placeholder text' : 'Text';
         const desc =
           `${what} ${C.hex(colors.fg)} on ${C.hex(colors.bg)}, ${Math.round(size * 10) / 10}px weight ${weight}` +
           `${large ? ' (large text)' : ''}: ${fmt(ratio)}:1, APCA Lc ${lc.toFixed(1)}.`;
 
+        const aaMin = large ? 3 : 4.5;
+        const aaaMin = large ? 4.5 : 7;
+        // A text shadow or stroke can only be judged by eye, but when the
+        // measured colors pass every check that is on, the text passes as
+        // it is: a review there is noise (a 21:1 pair with a faint shadow).
+        const passesAll =
+          (!checks.aa || ratio >= aaMin) &&
+          (!checks.aaa || ratio >= aaaMin) &&
+          (!checks.apca || Math.abs(lc) >= needLc);
+        const unsure = [...new Set([...colors.unsure, ...(passesAll ? [] : colors.soft)])];
+        // A frame with no background of its own: the page behind the frame
+        // shows through, so no text in it can be judged. ONE '(page)' review
+        // per frame (below) in place of a review per text; the table keeps
+        // the rows, marked '?'.
+        const bare = unsure.includes(FRAME_BARE);
+
         const result = { aa: 'pass', aaa: 'pass', apca: 'pass' };
         const out = [];
-        if (colors.unsure.length) {
-          const unsure = [...new Set(colors.unsure)];
-          const first = checks.aa ? 'aa' : checks.aaa ? 'aaa' : checks.apca ? 'apca' : null;
+        if (unsure.length) {
           for (const k of ['aa', 'aaa', 'apca']) if (checks[k]) result[k] = 'review';
-          if (first) {
+          if (bare) {
+            bareCount++;
+          } else {
+            // Always 1.4.3, whatever checks are on: the fingerprint is
+            // tool|wcag|selector, and a key that followed the checkboxes would
+            // reset this element's diff history when they change.
             out.push({
-              wcag: first === 'aa' ? '1.4.3' : first === 'aaa' ? '1.4.6' : 'APCA',
+              wcag: '1.4.3',
               severity: 'review',
               details:
                 `${desc} The tool cannot be sure of the colors: ${unsure.join('; ')}. ` +
                 'The numbers use the nearest background color. Check the contrast where the text is lightest against what is behind it ' +
-                `(WCAG 1.4.3 needs ${large ? '3' : '4.5'}:1${checks.aaa ? `, 1.4.6 needs ${large ? '4.5' : '7'}:1` : ''}` +
-                `${checks.apca && level.lc ? `, APCA needs Lc ${level.lc}` : ''}).`,
+                `(WCAG 1.4.3 needs ${aaMin}:1${checks.aaa ? `, 1.4.6 needs ${aaaMin}:1` : ''}` +
+                `${checks.apca ? `, APCA needs Lc ${needLc}` : ''}).`,
             });
           }
         } else {
-          const aaMin = large ? 3 : 4.5;
-          const aaaMin = large ? 4.5 : 7;
           if (checks.aa && ratio < aaMin) {
             result.aa = 'fail';
             out.push({
@@ -464,29 +500,28 @@ if (!globalThis.__a11yContrastCheck) {
               details: `${desc} WCAG 1.4.6 (AAA) needs at least ${aaaMin}:1 for ${large ? 'large' : 'normal'} text.`,
             });
           }
-          if (checks.apca) {
+          if (checks.apca && Math.abs(lc) < needLc) {
+            result.apca = 'warn';
+            const px = `${Math.round(size * 10) / 10}px text at weight ${weight}`;
+            let why;
             if (level.lc === null) {
-              result.apca = 'warn';
-              out.push({
-                wcag: 'APCA', severity: 'warn',
-                details:
-                  `${desc} The text is smaller or thinner than any APCA level lists` +
-                  `${level.smallest ? ` (Lc 90 needs at least ${level.smallest}px at this weight)` : ' (no level lists this weight)'}. ` +
-                  'APCA is a WCAG 3 draft, not a WCAG 2.2 requirement. Make the text larger or heavier.',
-              });
-            } else if (Math.abs(lc) < level.lc) {
-              result.apca = 'warn';
-              out.push({
-                wcag: 'APCA', severity: 'warn',
-                details:
-                  `${desc} APCA (0.0.98G-4g) needs at least Lc ${level.lc} for ${Math.round(size * 10) / 10}px text at weight ${weight}. ` +
-                  'APCA is a WCAG 3 draft, not a WCAG 2.2 requirement.',
-              });
+              why =
+                `The text is smaller or thinner than any size APCA lists` +
+                `${level.smallest ? ` (Lc 90 lists ${level.smallest}px at this weight)` : ' (no level lists this weight)'}, ` +
+                'so it is judged against Lc 90, the highest listed level. Larger or heavier text also helps. ';
+            } else if (level.lc === 90) {
+              why = `For ${px}, the only APCA level that applies is Lc 90, the preferred level for body text (Lc 75 applies to larger or heavier text). `;
+            } else {
+              why = `APCA (0.0.98G-4g) needs at least Lc ${level.lc} for ${px}. `;
             }
+            out.push({
+              wcag: 'APCA', severity: 'warn',
+              details: `${desc} ${why}APCA is a WCAG 3 draft, not a WCAG 2.2 requirement.`,
+            });
           }
         }
-        if (!out.length) continue;
-        const worst = out.some((f) => f.severity === 'fail') ? 'fail' : out.some((f) => f.severity === 'warn') ? 'warn' : 'review';
+        if (!out.length && !bare) continue;
+        const worst = bare ? 'review' : out.some((f) => f.severity === 'fail') ? 'fail' : out.some((f) => f.severity === 'warn') ? 'warn' : 'review';
         for (const f of out) findings.push(F.makeFinding({ tool: TOOL, wcag: f.wcag, severity: f.severity, el, details: f.details }));
         items.push({
           selector: globalThis.__a11ySelector(el),
@@ -499,25 +534,34 @@ if (!globalThis.__a11yContrastCheck) {
           large,
           ratio: Math.floor(ratio * 100) / 100,
           lc: Math.round(lc * 10) / 10,
-          apcaLevel: level.lc,
-          unsure: colors.unsure.length > 0,
+          apcaLevel: needLc,
+          unsure: unsure.length > 0,
           result,
           severity: worst,
         });
-        if (draw && globalThis.__a11yOverlay) {
-          const badge = globalThis.__a11yOverlay.badge(el, colors.unsure.length ? '?' : fmt(ratio), worst);
-          badge.dataset.a11yContrast = '';
-        }
+        toDraw.push({ el, label: unsure.length ? '?' : fmt(ratio), severity: worst });
       }
 
+      // Badges after the loop: each badge changes the DOM, and the loop reads
+      // layout (getComputedStyle, client rects) for the next element.
+      if (draw && globalThis.__a11yOverlay) {
+        for (const d of toDraw) globalThis.__a11yOverlay.badge(d.el, d.label, d.severity).dataset.a11yContrast = '';
+      }
+
+      // '(page)' notes, one finding per frame (the popup merges the frames'
+      // notes into one, so tool|wcag|(page) stays unique). Always 1.4.3.
+      const notes = [];
+      if (bareCount) {
+        notes.push(
+          `${bareCount} text element${bareCount === 1 ? '' : 's'} in this frame ${bareCount === 1 ? 'has' : 'have'} no background color, and the frame has none of its own, so the page behind the frame shows through. ` +
+            'The tool cannot know that color. Check the contrast of the frame\'s text against the page around the frame (WCAG 1.4.3); the table lists the elements with "?".'
+        );
+      }
       if (truncated) {
-        findings.push(F.makeFinding({
-          tool: TOOL,
-          wcag: checks.aa ? '1.4.3' : checks.aaa ? '1.4.6' : 'APCA',
-          severity: 'review',
-          el: null,
-          details: `This frame has more than ${MAX_ELEMENTS} elements with text. Only the first ${MAX_ELEMENTS} were checked; check the rest of the page by hand.`,
-        }));
+        notes.push(`This frame has more than ${MAX_ELEMENTS} elements with text. Only the first ${MAX_ELEMENTS} were checked; check the rest by hand.`);
+      }
+      if (notes.length) {
+        findings.push(F.makeFinding({ tool: TOOL, wcag: '1.4.3', severity: 'review', el: null, details: notes.join(' ') }));
       }
       return { items, findings, measured, truncated };
     };

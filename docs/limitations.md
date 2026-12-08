@@ -40,6 +40,7 @@
 - It cannot tell a logotype or incidental text, which 1.4.3 exempts, from other text. Decide yourself.
 - It cannot tell body text from other text, so APCA uses the body-text level for all text of the same size and weight.
 - A color in a wide-gamut space (for example `oklch()` or `display-p3`) is converted to sRGB, and colors outside sRGB are clipped.
+- The checker measures the first line of a text. On wrapped text, a background that changes on a later line (the edge of an image) is not seen.
 - Another element under the text is found at the center of the first line of text. Outside the window, and for text that ignores the pointer (`pointer-events: none`), the checker finds an element that paints a box under the first line; fixed and sticky elements are not included there.
 - A drop-down list that shows more than one row (`multiple` or `size`) is not checked.
 - The checker stops after 5000 text elements in a frame and adds a page-level `review`.

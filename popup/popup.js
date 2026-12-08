@@ -1328,8 +1328,10 @@ async function execContrast(entry) {
   const results = await callChecker('contrast', { checks, draw: true }, true);
   const items = [];
   const findings = [];
+  const pageNotes = [];
   let measured = 0;
   let failed = 0;
+  let truncated = false;
   for (const r of results) {
     // A null result is a frame whose checker threw (the exec route nulls a
     // subframe error), not a frame with good contrast.
@@ -1338,18 +1340,24 @@ async function execContrast(entry) {
       continue;
     }
     measured += r.result.measured;
+    truncated = truncated || !!r.result.truncated;
     items.push(...r.result.items);
-    findings.push(...r.result.findings);
+    for (const f of r.result.findings) (f.selector === '(page)' ? pageNotes : findings).push(f);
   }
   if (failed) {
-    const wcag = checks.aa ? '1.4.3' : checks.aaa ? '1.4.6' : 'APCA';
-    const note = `The contrast check failed in ${failed} frame${failed === 1 ? '' : 's'}, so text there was not checked. Check the text in those frames by hand.`;
-    const page = findings.find((f) => f.selector === '(page)' && f.wcag === wcag);
-    if (page) page.details += ` ${note}`;
-    else findings.push({ tool: 'contrast', wcag, severity: 'review', selector: '(page)', snippet: '', details: note });
+    pageNotes.push({ details: `The contrast check failed in ${failed} frame${failed === 1 ? '' : 's'}, so text there was not checked. Check the text in those frames by hand.` });
+  }
+  // Each frame can give its own '(page)' note (a frame with no background,
+  // the element cap). One finding keeps tool|wcag|(page) unique; the key is
+  // always 1.4.3, like the checker's reviews.
+  if (pageNotes.length) {
+    findings.push({
+      tool: 'contrast', wcag: '1.4.3', severity: 'review', selector: '(page)', snippet: '',
+      details: [...new Set(pageNotes.map((f) => f.details))].join(' '),
+    });
   }
   ownContrastStamp = `${Date.now()}-${Math.random()}`;
-  const data = { url: tab.url, items, checks, measured, stamp: ownContrastStamp };
+  const data = { url: tab.url, items, checks, measured, truncated, stamp: ownContrastStamp };
   await chrome.storage.session.set({ [contrastKey()]: data });
   renderContrast(data);
   const stored = await storeToolFindings('contrast', findings);
@@ -1458,7 +1466,9 @@ function renderContrast(data, keep = null) {
   $('contrast-summary').textContent =
     `${measured} text element${measured === 1 ? '' : 's'} measured; ${items.length} with a problem` +
     (more > 0 ? ` (the first ${CONTRAST_MAX_ROWS} are shown; the report lists all)` : '') +
-    '. "?" = the tool cannot be sure of the colors. APCA Lc shows the value and the level needed.';
+    '.' +
+    (data.truncated ? ` A frame has more than 5000 elements with text, so some text was not checked (see the report).` : '') +
+    ' "?" = the tool cannot be sure of the colors. APCA Lc shows the value and the level needed.';
   panel.hidden = false;
   // No rows: hide the focusable scroll box too, not only the table.
   const scroll = panel.querySelector('.contrast-scroll');

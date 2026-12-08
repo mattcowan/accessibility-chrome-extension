@@ -54,7 +54,8 @@
   <p class="case" id="large-bold" style="color:#949494;font-size:19px;font-weight:700" data-expect="pass" data-expect-aaa="fail" data-expect-apca="warn">#949494 at 19px bold: large text.</p>
   <p class="case" id="small-bold" style="color:#949494;font-size:18px;font-weight:700" data-expect="fail" data-expect-aaa="fail" data-expect-apca="warn">#949494 at 18px bold: not large text (under 18.66px).</p>
   <p class="case" id="large-apca-pass" style="color:#595959;font-size:24px" data-expect="pass" data-expect-aaa="pass" data-expect-apca="pass">#595959 at 24px: 7:1, Lc 84 (needs Lc 60).</p>
-  <p class="case" id="tiny" style="font-size:12px" data-expect="pass" data-expect-aaa="pass" data-expect-apca="warn">Black at 12px: smaller than any APCA level.</p>
+  <p class="case" id="tiny" style="font-size:12px" data-expect="pass" data-expect-aaa="pass" data-expect-apca="pass">Black at 12px: smaller than any size APCA lists, so it is judged against Lc 90. Lc 106 passes.</p>
+  <p class="case" id="tiny-gray" style="font-size:12px;color:#767676" data-expect="pass" data-expect-aaa="fail" data-expect-apca="warn">#767676 at 12px: passes 4.5:1, but Lc 71.6 is below Lc 90.</p>
   <p class="case" id="srgb-func" style="color:color(srgb 0.5 0.5 0.5)" data-expect="fail" data-expect-aaa="fail" data-expect-apca="warn">color(srgb 0.5 0.5 0.5) is #808080: 3.95:1.</p>
   <p class="case">Black text with <span id="inline-low" style="color:#aaa" data-expect="fail" data-expect-aaa="fail" data-expect-apca="warn">a light gray span</span> inside it.</p>
 
@@ -72,6 +73,7 @@
   <h2>The tool cannot be sure (review)</h2>
   <p class="case" id="gradient" style="background:linear-gradient(90deg,#000,#fff);color:#fff;padding:0.25rem" data-expect="review" data-expect-aaa="pass" data-expect-apca="pass">White text on a gradient.</p>
   <p class="case" id="gradient-text" style="display:inline-block;font-size:20px;background:linear-gradient(90deg,#eee,#fff);-webkit-background-clip:text;background-clip:text;-webkit-text-fill-color:transparent" data-expect="review" data-expect-aaa="pass" data-expect-apca="pass">Gradient text: a near-white background clipped to the glyphs, with a transparent fill.</p>
+  <p class="case" id="shadow-pass" style="color:#000;text-shadow:0 0 2px #fff" data-expect="pass" data-expect-aaa="pass" data-expect-apca="pass">Black text with a faint shadow: the colors pass every check, so the shadow needs no review.</p>
   <p class="case" id="shadow" style="color:#fff;text-shadow:0 0 3px #000,0 0 3px #000" data-expect="review" data-expect-aaa="pass" data-expect-apca="pass">White text with a dark text shadow.</p>
   <p class="case" id="filter" style="color:#fff;background:#fff;filter:invert(1)" data-expect="review" data-expect-aaa="pass" data-expect-apca="pass">White on white, inverted by a CSS filter.</p>
 
@@ -105,6 +107,11 @@
     <label for="disabled-field">Disabled field</label>
     <input id="disabled-field" value="Light gray value" style="color:#ccc;background:#fff;font-size:16px" data-expect="pass" data-expect-aaa="pass" data-expect-apca="pass">
   </fieldset>
+  <!-- aria-disabled counts only on a control, not on a wrapper. -->
+  <div aria-disabled="true">
+    <p class="case" id="aria-wrapper-text" style="color:#aaa" data-expect="fail" data-expect-aaa="fail" data-expect-apca="warn">Text in a wrapper with aria-disabled="true" is still checked.</p>
+    <p class="case"><span role="button" tabindex="0" aria-disabled="true" id="aria-disabled-button" style="color:#ccc;border:1px solid #000;padding:0.25rem" data-expect="pass" data-expect-aaa="pass" data-expect-apca="pass">Disabled ARIA button</span></p>
+  </div>
   <div class="case" id="shadow-host"></div>
   <iframe id="frame" title="Frame with low-contrast text" style="width:100%;height:4rem;border:1px solid #000"
     srcdoc="<!DOCTYPE html><html lang='en'><title>Frame</title><body style='font:16px system-ui;background:#fff;color:#000'><p id='frame-text' style='color:#aaa'>Light gray text in a frame.</p></body></html>"></iframe>

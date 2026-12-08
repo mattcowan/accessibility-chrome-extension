@@ -159,13 +159,15 @@ Measures the text color and the background color of each element that shows text
 
 - **WCAG AA (1.4.3)**: below 4.5:1, or 3:1 for large text → `fail`. Large text is at least 24px, or at least 18.66px and bold (18pt, or 14pt bold).
 - **WCAG AAA (1.4.6)**: below 7:1, or 4.5:1 for large text → `fail`. Off by default.
-- **APCA**: an Lc value below the level for the font size and weight → `warn`, with wcag `APCA`. APCA is a draft for WCAG 3, not a WCAG 2.2 requirement. The levels come from "APCA in a Nutshell": Lc 90, 75, 60, and 45, each with a minimum size per weight. Text that is smaller or thinner than every level gets a `warn` too.
+- **APCA**: an Lc value below the level for the font size and weight → `warn`, with wcag `APCA`. APCA is a draft for WCAG 3, not a WCAG 2.2 requirement. The levels come from "APCA in a Nutshell": Lc 90, 75, 60, and 45, each with a minimum size per weight. Text that is smaller or thinner than every listed size is judged against Lc 90, the highest level.
 
 The ratio is not rounded before the comparison: 4.49:1 fails. A color with transparency is blended with the color under it. Opacity is blended in too: a card at opacity 0.9 fades its text and its background into the page behind it.
 
-When the tool cannot be sure of the colors, the element gets one `review` (on the first check that is on), with the measured numbers as a hint. These cases are: a background image or gradient, gradient text (a background clipped to the text), a CSS filter or blend mode, a text shadow or text stroke, opacity over more than one semi-transparent layer, another element under the text that is not its ancestor (for example, an image under a heading), and a frame with no background of its own (the page behind the frame shows through). WebAIM WAVE skips these cases. This tool reports them, so that they are not lost.
+When the tool cannot be sure of the colors, the element gets one 1.4.3 `review`, with the measured numbers as a hint. These cases are: a background image or gradient, gradient text (a background clipped to the text), a CSS filter or blend mode, opacity over more than one semi-transparent layer, and another element under the text that is not its ancestor (for example, an image under a heading). A text shadow or text stroke gives a `review` only when the measured colors fail a check that is on. WebAIM WAVE skips these cases. This tool reports them, so that they are not lost.
 
-Hidden text, screen-reader-only text, transparent text, and a disabled control and its label (1.4.3 does not apply to inactive components) give no finding. Other text in a disabled fieldset, such as its legend, is checked.
+A frame with no background of its own shows the page behind it, so the tool cannot know the background of any text in it. The frame gets one page-level `review`, and the table lists its text with `?`.
+
+Hidden text, screen-reader-only text, transparent text, and a disabled control and its label (1.4.3 does not apply to inactive components) give no finding. `aria-disabled="true"` counts only on a control. Other text in a disabled fieldset or in a wrapper with `aria-disabled`, such as a legend, is checked.
 
 **Run** shows a table under the row: one line per element with a problem, with a sample of the text, the two colors, the size and weight, the WCAG ratio, the APCA Lc value with the level that it needs, and the result of each check. **Show** outlines the element on the page. Run also puts a badge with the ratio on each element (`?` when the tool cannot be sure). A new Run replaces the badges of the last one. **Clear overlays** removes them.
 
