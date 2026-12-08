@@ -70,6 +70,9 @@
 
     /* Pass (c): responsive image */
     #responsive-img {
+      /* border-box: without it, the padding and border went 36px past
+         max-width: 100%, and the image overflowed the page at 320px. */
+      box-sizing: border-box;
       max-width: 100%;
       height: auto;
       display: block;
@@ -84,7 +87,7 @@
       line-height: 1.6;
     }
 
-    /* Review (e): wide code block */
+    /* Pass (e): wide code block that scrolls in its own box */
     pre {
       background: #f5f5f5;
       border: 1px solid #ccc;
@@ -164,7 +167,7 @@
 
   <div class="test-section">
     <h3>✓ Pass (c): Responsive image</h3>
-    <img id="responsive-img" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='400' height='200'%3E%3Crect fill='%23e6ffe6' width='400' height='200'/%3E%3Ctext x='50%25' y='50%25' text-anchor='middle' dy='.3em' fill='%23000' font-size='20'%3EResponsive Image%3C/text%3E%3C/svg%3E" alt="Responsive image that scales to container width">
+    <img id="responsive-img" data-expect="pass" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='400' height='200'%3E%3Crect fill='%23e6ffe6' width='400' height='200'/%3E%3Ctext x='50%25' y='50%25' text-anchor='middle' dy='.3em' fill='%23000' font-size='20'%3EResponsive Image%3C/text%3E%3C/svg%3E" alt="Responsive image that scales to container width">
     <p class="test-note">✓ max-width: 100% allows responsive scaling.</p>
   </div>
 
@@ -179,14 +182,14 @@
   </div>
 
   <div class="test-section">
-    <h3>⚠ Review (e): Wide code block</h3>
+    <h3>✓ Pass (e): Wide code block in its own scroll box</h3>
     <div class="pre-wrap" data-expect="pass"><!-- the pre scrolls in its own box (overflow-x: auto), so the page does not scroll -->
       <pre>function veryLongFunctionNameThatExtendsTheLineAndCausesHorizontalScrolling() {
   const veryLongVariableName = "This line is intentionally very long to force horizontal scroll at 320px viewport";
   return veryLongVariableName;
 }</pre>
     </div>
-    <p class="test-note">⚠ Code blocks may scroll; acceptable if scrollable container is provided.</p>
+    <p class="test-note">✓ The code block scrolls inside its own box (overflow-x: auto), so the page does not scroll sideways.</p>
   </div>
 
   <hr>

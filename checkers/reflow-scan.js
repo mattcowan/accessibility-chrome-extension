@@ -15,7 +15,7 @@ if (!globalThis.__a11yReflowScan) {
     // wide layout keep their page position after the 320px override, so
     // without this they read as 1.4.10 fails (#31). They are skipped, not
     // hidden: hiding would restyle a layer the tester turned on, and the
-    // auto-update watch and the overlays' own observers would see it.
+    // overlays' own observers would see it.
     const isTool = (el) => !!(el.closest && el.closest('[id^="__a11y"], .__a11y-live-panel'));
 
     globalThis.__a11yCheckers.reflowScan = function reflowScan() {

@@ -1439,19 +1439,39 @@ async function silentSections() {
     const base = await scan(tabId);
     // The fixture marks a wrapper; the scan reports the wide element inside
     // it (the table, the pre). An expectation counts the worst finding on its
-    // element or inside it.
-    const inside = await page.evaluate((sels) => {
-      const out = {};
-      for (const w of document.querySelectorAll('[data-expect]')) {
-        out[w.id || w.className] = sels.filter((s) => s !== '(page)' && w.contains(document.querySelector(s)));
-      }
-      return out;
-    }, base.map((x) => x.selector));
-    for (const e of await expectations(env, tabId)) {
-      const key = await page.evaluate((sel) => { const w = document.querySelector(sel); return w.id || w.className; }, e.sel);
-      const got = severityFor(base.map((x) => (inside[key].includes(x.selector) ? { ...x, selector: e.sel } : x)), e.sel, '1.4.10');
-      check(`[reflow] reflow.html ${key} → ${e.expect}`, got === e.expect, `got ${got}; ${JSON.stringify(summary(base))}`);
+    // element or inside it. Keyed by the wrapper's own selector (the same
+    // string expectations() gives as e.sel), and the finding selectors are
+    // resolved with __a11yResolve, so a ' >>> ' shadow path also works.
+    const inside = await env.popup.evaluate(async ({ tabId, sels }) => {
+      await chrome.scripting.executeScript({ target: { tabId }, files: ['checkers/lib/selector.js', 'checkers/lib/resolve.js'] });
+      const [r] = await chrome.scripting.executeScript({
+        target: { tabId },
+        func: (sels) => {
+          const out = {};
+          for (const w of document.querySelectorAll('[data-expect]')) {
+            if (w === document.body) continue;
+            out[globalThis.__a11ySelector(w)] = sels.filter((s) => {
+              const el = globalThis.__a11yResolve(s);
+              return !!el && w.contains(el);
+            });
+          }
+          return out;
+        },
+        args: [sels],
+      });
+      return r.result;
+    }, { tabId, sels: base.map((x) => x.selector) });
+    const exps = await expectations(env, tabId);
+    for (const e of exps) {
+      const mine = inside[e.sel] || [];
+      const got = severityFor(base.map((x) => (mine.includes(x.selector) ? { ...x, selector: e.sel } : x)), e.sel, '1.4.10');
+      check(`[reflow] reflow.html ${e.sel} → ${e.expect}`, got === e.expect, `got ${got}; ${JSON.stringify(summary(base))}`);
     }
+    // The loop above only looks at marked elements: a finding outside all of
+    // them (a new false positive) would pass it.
+    const allowed = new Set([...exps.map((e) => e.sel), ...Object.values(inside).flat()]);
+    const extra = base.filter((x) => !allowed.has(x.selector));
+    check('[reflow] reflow.html: no finding outside the marked elements', extra.length === 0, JSON.stringify(summary(extra)));
     await setReflow(page, 'reflow-off', false);
 
     // The same page with every overlay on, drawn at the wide layout: the
@@ -1482,6 +1502,13 @@ async function silentSections() {
       const boxes = await overlayBoxes(page);
       check(`[reflow] ${file}: Run selected drew overlay boxes`, boxes > 0, String(boxes));
       await setReflow(page, 'reflow-320', true);
+      // The badges must widen the page, or the scan returns early (page fits)
+      // and the 0-findings check below proves nothing about the isTool skip.
+      const wide = await page.evaluate(() => {
+        const s = document.scrollingElement || document.documentElement;
+        return { scroll: s.scrollWidth, client: document.documentElement.clientWidth };
+      });
+      check(`[reflow] ${file}: the overlay boxes widen the page at 320 px`, wide.scroll > wide.client + 1, JSON.stringify(wide));
       const f = await scan(tabId);
       check(`[reflow] ${file}: Scan overflow after Run selected gives 0 findings`, f.length === 0, JSON.stringify(summary(f)));
       check(`[reflow] ${file}: the scan does not remove the overlay`, (await overlayBoxes(page)) === boxes, String(await overlayBoxes(page)));
