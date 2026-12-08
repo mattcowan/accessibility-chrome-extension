@@ -10,6 +10,9 @@
     #ph::placeholder { color: #aaa; opacity: 1; }
     /* Black at 30% opacity shows as #b3b3b3 (about 2.1:1). */
     #ph-faded::placeholder { color: #000; opacity: 0.3; }
+    /* A 24px field with a 12px placeholder: #888 is 3.54:1, which passes the
+       large-text 3:1 of the field's font but fails 4.5:1 for 12px text. */
+    #ph-small::placeholder { color: #888; font-size: 12px; opacity: 1; }
     .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
     .stage { position: relative; height: 3rem; }
     .stage .under { position: absolute; inset: 0; background: #222; }
@@ -37,6 +40,15 @@
     <button type="button" id="own-bg" style="position:relative;z-index:1;margin:0.5rem;background:#fff;color:#000;font-size:16px;border:1px solid #000"
       data-expect="pass" data-expect-aaa="pass" data-expect-apca="pass">Own white background over a dark box</button>
   </div>
+  <!-- A card made translucent by opacity: what is under it shows through, so
+       the overlap search goes past the card and finds the separate white box
+       (review). Before, it stopped at the card and passed the modeled pair. -->
+  <div style="position:relative;background:#000;margin:0.75rem 0">
+    <div style="position:absolute;top:0;bottom:0;left:0;width:70%;background:#fff"></div>
+    <div style="position:relative;opacity:0.5;background:#fff;padding:0.25rem">
+      <p id="faded-over" style="color:#000;margin:0" data-expect="review" data-expect-aaa="pass" data-expect-apca="pass">Black text on a half-faded white card over a white box.</p>
+    </div>
+  </div>
   <!-- A floating label: pointer-events: none keeps it out of
        elementsFromPoint, so the box test finds the gray field under it. -->
   <div style="position:relative;width:20rem;margin:0.75rem 0">
@@ -52,6 +64,7 @@
   <p class="case" id="light-on-dark" style="background:#333;color:#fff" data-expect="pass" data-expect-aaa="pass" data-expect-apca="pass">White on #333, 16px: 12.6:1, Lc −102.</p>
   <p class="case" id="large-pass" style="color:#949494;font-size:24px" data-expect="pass" data-expect-aaa="fail" data-expect-apca="warn">#949494 at 24px: 3.03:1 is large text.</p>
   <p class="case" id="large-bold" style="color:#949494;font-size:19px;font-weight:700" data-expect="pass" data-expect-aaa="fail" data-expect-apca="warn">#949494 at 19px bold: large text.</p>
+  <p class="case" id="bold-1866" style="color:#949494;font-size:18.66px;font-weight:700" data-expect="fail" data-expect-aaa="fail" data-expect-apca="warn">#949494 at 18.66px bold: just under 14pt (18.67px), so not large text.</p>
   <p class="case" id="small-bold" style="color:#949494;font-size:18px;font-weight:700" data-expect="fail" data-expect-aaa="fail" data-expect-apca="warn">#949494 at 18px bold: not large text (under 18.66px).</p>
   <p class="case" id="large-apca-pass" style="color:#595959;font-size:24px" data-expect="pass" data-expect-aaa="pass" data-expect-apca="pass">#595959 at 24px: 7:1, Lc 84 (needs Lc 60).</p>
   <p class="case" id="tiny" style="font-size:12px" data-expect="pass" data-expect-aaa="pass" data-expect-apca="pass">Black at 12px: smaller than any size APCA lists, so it is judged against Lc 90. Lc 106 passes.</p>
@@ -112,6 +125,25 @@
     <p class="case" id="aria-wrapper-text" style="color:#aaa" data-expect="fail" data-expect-aaa="fail" data-expect-apca="warn">Text in a wrapper with aria-disabled="true" is still checked.</p>
     <p class="case"><span role="button" tabindex="0" aria-disabled="true" id="aria-disabled-button" style="color:#ccc;border:1px solid #000;padding:0.25rem" data-expect="pass" data-expect-aaa="pass" data-expect-apca="pass">Disabled ARIA button</span></p>
   </div>
+  <p class="case">
+    <label for="ph-small">Large field, small placeholder</label>
+    <input id="ph-small" type="text" placeholder="12px gray placeholder" style="font-size:24px;color:#000;background:#fff" data-expect="fail" data-expect-aaa="fail" data-expect-apca="warn">
+  </p>
+  <p class="case">
+    <label for="pw">Password</label>
+    <input id="pw" type="password" value="secret-value-123" style="font-size:16px;color:#aaa;background:#fff" data-expect="fail" data-expect-aaa="fail" data-expect-apca="warn">
+  </p>
+  <p class="case">
+    <label for="ad-input" id="ad-label" style="color:#ccc" data-expect="pass" data-expect-aaa="pass" data-expect-apca="pass">The label of an aria-disabled field is not checked</label>
+    <input id="ad-input" aria-disabled="true" style="font-size:16px;color:#000;background:#fff">
+  </p>
+  <p class="case">Text in a <span id="contents-text" style="display:contents;color:#aaa" data-expect="fail" data-expect-aaa="fail" data-expect-apca="warn">display: contents span</span> is checked.</p>
+  <!-- A slotted span: it renders inside the shadow root's black box, not on
+       the white host, so white text passes. -->
+  <div class="case" id="slot-host" style="background:#fff"><span id="slotted-text" style="color:#fff" data-expect="pass" data-expect-aaa="pass" data-expect-apca="pass">White text in a slot, on a black box</span></div>
+  <!-- Text directly in a shadow root (no element of its own): the host is the
+       element that is reported. -->
+  <div class="case" id="shadow-direct" style="color:#aaa" data-expect="fail" data-expect-aaa="fail" data-expect-apca="warn"></div>
   <div class="case" id="shadow-host"></div>
   <iframe id="frame" title="Frame with low-contrast text" style="width:100%;height:4rem;border:1px solid #000"
     srcdoc="<!DOCTYPE html><html lang='en'><title>Frame</title><body style='font:16px system-ui;background:#fff;color:#000'><p id='frame-text' style='color:#aaa'>Light gray text in a frame.</p></body></html>"></iframe>
@@ -143,6 +175,10 @@
     // ("#shadow-host >>> p"): data-expect cannot reach into a shadow root.
     const root = document.getElementById('shadow-host').attachShadow({ mode: 'open' });
     root.innerHTML = '<p style="color:#aaa;margin:0">Light gray text in a shadow root.</p>';
+    document.getElementById('slot-host').attachShadow({ mode: 'open' }).innerHTML =
+      '<div style="background:#000;padding:0.25rem"><slot></slot></div>';
+    document.getElementById('shadow-direct').attachShadow({ mode: 'open' }).textContent =
+      'Light gray text directly in a shadow root.';
   </script>
 </body>
 </html>

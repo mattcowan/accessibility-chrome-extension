@@ -1054,8 +1054,11 @@ async function silentSections() {
     check('[contrast] APCA levels: 16/400 → 90, 18/400 → 75, 24/400 → 60, 16/700 → 60, 36/400 → 45, 12/400 → none',
       lv(16, 400) === 90 && lv(18, 400) === 75 && lv(24, 400) === 60 && lv(16, 700) === 60 && lv(36, 400) === 45 && lv(12, 400) === null,
       JSON.stringify([lv(16, 400), lv(18, 400), lv(24, 400), lv(16, 700), lv(36, 400), lv(12, 400)]));
-    check('[contrast] large text: 24px, or 18.66px bold; not 18px bold',
-      C.isLargeText(24, 400) && C.isLargeText(18.66, 700) && !C.isLargeText(18, 700) && !C.isLargeText(23.9, 400));
+    check('[contrast] large text: 24px, or 14pt (18.6667px) bold; not 18.66px bold',
+      C.isLargeText(24, 400) && C.isLargeText((14 * 4) / 3, 700) && C.isLargeText(18.6667, 700) &&
+        !C.isLargeText(18.66, 700) && !C.isLargeText(18, 700) && !C.isLargeText(23.9, 400));
+    check('[contrast] APCA levels: 24/200 → 90 (the thin-font entry), 20/200 → none',
+      C.apcaLevel(24, 200).lc === 90 && C.apcaLevel(20, 200).lc === null, JSON.stringify([C.apcaLevel(24, 200), C.apcaLevel(20, 200)]));
     const a = C.blend({ r: 0, g: 0, b: 0, a: 0.4 }, W);
     check('[contrast] blend: black at 40% on white is #999999', C.hex(a) === '#999999', C.hex(a));
   }
@@ -1094,6 +1097,13 @@ async function silentSections() {
     check('[contrast] a review case gives ONE finding (on 1.4.3), not one per check',
       f.filter((x) => x.selector === '#gradient').length === 1, dump(f.filter((x) => x.selector === '#gradient')));
     check('[contrast] the report keeps the existing CSV columns', f.every((x) => Object.keys(x).sort().join() === 'details,selector,severity,snippet,status,timestamp,tool,url,wcag'), Object.keys(f[0] || {}).join());
+    // A password field's value attribute never reaches a snippet (shared
+    // findings.js), and the table shows it masked.
+    const pw = f.filter((x) => x.selector === '#pw');
+    check('[contrast] a password field is reported with its value redacted',
+      pw.length > 0 && pw.every((x) => !x.snippet.includes('secret-value-123') && /value="•••"/.test(x.snippet)) &&
+        !JSON.stringify(f).includes('secret-value-123'),
+      JSON.stringify(pw.map((x) => x.snippet)));
 
     // The popup's table: one row per element with a problem, a column per check.
     const table = await env.popup.evaluate(() => ({

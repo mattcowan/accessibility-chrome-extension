@@ -20,6 +20,12 @@ if (!globalThis.__a11yFindings) {
     function snippet(el) {
       try {
         const clone = el.cloneNode(false);
+        // A password field's value attribute must never reach a stored
+        // finding, the history or a CSV (the clone is detached, so this
+        // changes nothing on the page).
+        if (clone.tagName === 'INPUT' && (clone.getAttribute('type') || '').toLowerCase() === 'password' && clone.hasAttribute('value')) {
+          clone.setAttribute('value', '•••');
+        }
         let html = clone.outerHTML || `<${el.tagName.toLowerCase()}>`;
         // Self-closed pair rendering like <div></div> — keep just the open tag.
         const end = html.indexOf('>');

@@ -1314,6 +1314,7 @@ async function execCssPosition(entry, { draw = true } = {}) {
 const CONTRAST_CHECKS_DEFAULT = { aa: true, aaa: false, apca: true };
 const CONTRAST_CHECK_IDS = { aa: 'contrast-aa', aaa: 'contrast-aaa', apca: 'contrast-apca' };
 const CONTRAST_MAX_ROWS = 300;
+const CONTRAST_STORE_MAX = 1000;
 const contrastKey = () => `contrast:${tab.id}`;
 let ownContrastStamp = null;
 
@@ -1322,27 +1323,42 @@ async function contrastChecks() {
   return { ...CONTRAST_CHECKS_DEFAULT, ...(stored || {}) };
 }
 
+function showContrastChecks(checks) {
+  for (const [k, id] of Object.entries(CONTRAST_CHECK_IDS)) $(id).checked = !!checks[k];
+}
+
 async function initContrastChecks() {
-  const checks = await contrastChecks();
-  for (const [k, id] of Object.entries(CONTRAST_CHECK_IDS)) {
-    const box = $(id);
-    box.checked = !!checks[k];
-    box.addEventListener('change', async () => {
-      const cur = await contrastChecks();
-      cur[k] = box.checked;
+  showContrastChecks(await contrastChecks());
+  for (const id of Object.values(CONTRAST_CHECK_IDS)) {
+    // Each change writes all three boxes as they show now. A read-modify-
+    // write per box let two quick changes overwrite each other.
+    $(id).addEventListener('change', async () => {
+      const cur = Object.fromEntries(Object.entries(CONTRAST_CHECK_IDS).map(([k, boxId]) => [k, $(boxId).checked]));
       await chrome.storage.local.set({ contrastChecks: cur });
       announce('Contrast checks saved. They apply at the next Run.');
     });
   }
+  // The popup and the side panel can both be open: a change in one updates
+  // the boxes in the other, so the boxes always show the checks a Run uses.
+  chrome.storage.local.onChanged.addListener((changes) => {
+    if (changes.contrastChecks) showContrastChecks({ ...CONTRAST_CHECKS_DEFAULT, ...(changes.contrastChecks.newValue || {}) });
+  });
 }
 
 async function execContrast(entry) {
+  // The side panel can switch tabs while the checker runs. Results from one
+  // tab must never be stored under another, so a run whose tab changed stops
+  // (as Reload and record does).
+  const target = { id: tab.id, url: tab.url };
   const checks = await contrastChecks();
   if (!checks.aa && !checks.aaa && !checks.apca) {
     throw new Error('Turn on at least one contrast check (WCAG AA, WCAG AAA or APCA).');
   }
   await inject([...LIBS, ...entry.files], true);
   const results = await callChecker('contrast', { checks, draw: true }, true);
+  if (!tab || tab.id !== target.id || tab.url !== target.url) {
+    throw new Error('The tab changed during the contrast check. Run it again on the tab to check.');
+  }
   const items = [];
   const findings = [];
   const pageNotes = [];
@@ -1374,9 +1390,19 @@ async function execContrast(entry) {
     });
   }
   ownContrastStamp = `${Date.now()}-${Math.random()}`;
-  const data = { url: tab.url, items, checks, measured, truncated, stamp: ownContrastStamp };
-  await chrome.storage.session.set({ [contrastKey()]: data });
+  // The stored table keeps the worst CONTRAST_STORE_MAX rows (the table shows
+  // CONTRAST_MAX_ROWS; the report has every finding), so it stays far below
+  // the 10 MB session quota on a page with thousands of problems.
+  const rank = { fail: 0, warn: 1, review: 2 };
+  const kept = [...items].sort((a, b) => rank[a.severity] - rank[b.severity]).slice(0, CONTRAST_STORE_MAX);
+  const data = { url: tab.url, items: kept, total: items.length, checks, measured, truncated, stamp: ownContrastStamp };
   renderContrast(data);
+  try {
+    await chrome.storage.session.set({ [contrastKey()]: data });
+  } catch (e) {
+    // The table on screen is this run's; only a reopened popup loses it.
+    banner(`The contrast table could not be kept for this tab (${e && e.message ? e.message : e}). The report below has the findings.`);
+  }
   const stored = await storeToolFindings('contrast', findings);
   return {
     tool: 'contrast',
@@ -1412,20 +1438,29 @@ function colorCell(fg, bg) {
 // The table holds a Show button per row, so a re-render puts focus back on
 // the same row's button (or on the table's scroll box) when it was inside.
 // `keep` ({selector}) is that focus taken by refreshForActiveTab before its
-// clear, which already moved focus out of the emptied table.
+// clear, which already moved focus out of the emptied table. It is used only
+// while focus is still where the clear left it: a tester who moved on (to a
+// checkbox, say) keeps their own focus.
 function renderContrast(data, keep = null) {
   const panel = $('contrast-panel');
   const body = $('contrast-rows');
   if (!data) {
+    // Clearing a table that holds focus: put focus on the Run button, or
+    // Chrome drops it to <body> (clear findings from the popup while the
+    // side panel's Show button has focus).
+    const inside = panel.contains(document.activeElement);
     panel.hidden = true;
     body.replaceChildren();
+    if (inside) $('run-contrast').focus();
     return;
   }
   const active = document.activeElement;
-  const hadFocus = panel.contains(active) || !!keep;
-  const focusSel = keep ? keep.selector : hadFocus && active.dataset ? active.dataset.selector : null;
+  const leftByClear = !active || [document.body, $('report-summary'), $('run-contrast')].includes(active);
+  const hadFocus = panel.contains(active) || (!!keep && leftByClear);
+  const focusSel = keep && leftByClear ? keep.selector : hadFocus && active.dataset ? active.dataset.selector : null;
 
   const { items, checks, measured } = data;
+  const total = data.total ?? items.length; // the stored rows are capped
   const cols = [
     ['Text', ''],
     ['Colors', ''],
@@ -1479,9 +1514,9 @@ function renderContrast(data, keep = null) {
     return tr;
   });
   body.replaceChildren(...rows);
-  const more = items.length - shown.length;
+  const more = total - shown.length;
   $('contrast-summary').textContent =
-    `${measured} text element${measured === 1 ? '' : 's'} measured; ${items.length} with a problem` +
+    `${measured} text element${measured === 1 ? '' : 's'} measured; ${total} with a problem` +
     (more > 0 ? ` (the first ${CONTRAST_MAX_ROWS} are shown; the report lists all)` : '') +
     '.' +
     (data.truncated ? ` A frame has more than 5000 elements with text, so some text was not checked (see the report).` : '') +

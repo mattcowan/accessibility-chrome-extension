@@ -38,7 +38,7 @@
 - The checker cannot read pixels. It does not check text in images, in `<canvas>`, or in SVG (SVG text uses `fill`, not `color`).
 - It does not check 1.4.11 non-text contrast (control borders, icons).
 - It cannot tell a logotype or incidental text, which 1.4.3 exempts, from other text. Decide yourself.
-- It cannot tell body text from other text, so APCA uses the body-text level for all text of the same size and weight.
+- APCA uses the minimum size for each weight at each level, and the lowest level that the text reaches. It cannot tell body text from other text. At some sizes that level is the one for non-body text (24px at weight 400 gets Lc 60), and body text at that size needs a higher level (Lc 75).
 - A color in a wide-gamut space (for example `oklch()` or `display-p3`) is converted to sRGB, and colors outside sRGB are clipped.
 - In a frame with no background of its own, the frame's one page-level `review` replaces the other reasons (a gradient, a filter) for each text in it. The table marks those texts with `?`.
 - The checker measures the first line of a text. On wrapped text, a background that changes on a later line (the edge of an image) is not seen.

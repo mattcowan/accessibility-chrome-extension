@@ -88,9 +88,11 @@ if (!globalThis.__a11yContrast) {
       return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
     }
 
-    // WCAG large text: at least 18pt (24px), or 14pt (18.66px) and bold.
+    // WCAG large text: at least 18pt (24px), or 14pt (18.67px, exactly 14 × 4/3)
+    // and bold. 18.66px bold is just under 14pt, so it is not large.
+    const LARGE_BOLD_PX = (14 * 4) / 3;
     function isLargeText(sizePx, weight) {
-      return sizePx >= 24 || (sizePx >= 18.66 && weight >= 700);
+      return sizePx >= 24 || (sizePx >= LARGE_BOLD_PX - 1e-6 && weight >= 700);
     }
 
     // ----------------------------------------------------- APCA 0.0.98G-4g
@@ -143,8 +145,9 @@ if (!globalThis.__a11yContrast) {
       { lc: 60, sizes: { 200: 48, 300: 36, 400: 24, 500: 21, 600: 18, 700: 16 } },
       // Lc 75: the minimum for body text.
       { lc: 75, sizes: { 300: 24, 400: 18, 500: 16, 700: 14 } },
-      // Lc 90: the preferred level for body text; the smallest sizes listed.
-      { lc: 90, sizes: { 300: 18, 400: 14 } },
+      // Lc 90: the preferred level for body text; the smallest sizes listed,
+      // and "a minimum of 24px at weight 200" for very thin fonts.
+      { lc: 90, sizes: { 200: 24, 300: 18, 400: 14 } },
     ];
 
     function minSize(level, weight) {

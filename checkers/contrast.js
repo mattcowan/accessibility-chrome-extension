@@ -32,7 +32,10 @@ if (!globalThis.__a11yContrastCheck) {
     // The extension's own page layers are not page content.
     const isTool = (el) => !!(el.closest && el.closest('[id^="__a11y"], .__a11y-live-panel'));
 
-    const composedParent = (el) => el.parentElement || (el.parentNode && el.parentNode.host) || null;
+    // The flat-tree (rendered) parent: a slotted node is painted inside its
+    // slot, so follow assignedSlot first; a node directly in a shadow root
+    // goes to the host.
+    const composedParent = (el) => el.assignedSlot || el.parentElement || (el.parentNode && el.parentNode.host) || null;
 
     function composedContains(anc, el) {
       for (let n = el; n; n = composedParent(n)) if (n === anc) return true;
@@ -56,9 +59,22 @@ if (!globalThis.__a11yContrastCheck) {
     function collectSources(root, out) {
       const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
       const seen = new Set();
+      let direct = null; // text directly in this shadow root (no parent element)
       for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+        if (!n.textContent.trim()) continue;
         const el = n.parentElement;
-        if (!el || el.tagName === 'TEXTAREA' || seen.has(el) || !n.textContent.trim()) continue;
+        if (!el) {
+          // Its style and its reveal target are the host's.
+          if (root.host) {
+            if (!direct) {
+              direct = { el: root.host, kind: 'text', nodes: [] };
+              out.push(direct);
+            }
+            direct.nodes.push(n);
+          }
+          continue;
+        }
+        if (el.tagName === 'TEXTAREA' || seen.has(el)) continue;
         seen.add(el);
         out.push({ el, kind: 'text' });
       }
@@ -76,12 +92,17 @@ if (!globalThis.__a11yContrastCheck) {
       }
     }
 
+    // A text source's own text nodes: its element's direct text children, or
+    // the nodes that sit directly in a shadow root (`nodes`).
+    const textNodes = (src) =>
+      src.nodes || [...src.el.childNodes].filter((n) => n.nodeType === Node.TEXT_NODE && n.textContent.trim());
+
     function textOf(src) {
       const t =
         src.kind === 'placeholder' ? src.el.placeholder
         : src.kind === 'value' ? (src.el.type === 'password' ? '•••' : shownValue(src.el))
         : src.kind === 'select' ? src.el.selectedOptions[0].text
-        : [...src.el.childNodes].filter((n) => n.nodeType === Node.TEXT_NODE).map((n) => n.textContent).join(' ');
+        : textNodes(src).map((n) => n.textContent).join(' ');
       const s = t.replace(/\s+/g, ' ').trim();
       return s.length > 60 ? `${s.slice(0, 57)}…` : s;
     }
@@ -92,8 +113,7 @@ if (!globalThis.__a11yContrastCheck) {
     function textRects(src) {
       if (src.kind !== 'text') return [...src.el.getClientRects()];
       const rects = [];
-      for (const n of src.el.childNodes) {
-        if (n.nodeType !== Node.TEXT_NODE || !n.textContent.trim()) continue;
+      for (const n of textNodes(src)) {
         const r = document.createRange();
         r.selectNodeContents(n);
         rects.push(...r.getClientRects());
@@ -104,9 +124,19 @@ if (!globalThis.__a11yContrastCheck) {
     // Not shown: display/visibility/opacity 0 (checkVisibility), a font size
     // of 0, no painted box, a screen-reader-only clip (a 1px box with
     // overflow hidden, clip, clip-path inset), or placed outside the page.
+    const VIS = { checkOpacity: true, checkVisibilityCSS: true };
     function hidden(src, style) {
       const el = src.el;
-      if (el.checkVisibility && !el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) return true;
+      if (style.display === 'contents') {
+        // No box of its own, so checkVisibility() is false although its text
+        // renders: use its own visibility, then the nearest ancestor with a box.
+        if (style.visibility !== 'visible') return true;
+        let box = composedParent(el);
+        while (box && getComputedStyle(box).display === 'contents') box = composedParent(box);
+        if (box && box.checkVisibility && !box.checkVisibility(VIS)) return true;
+      } else if (el.checkVisibility && !el.checkVisibility(VIS)) {
+        return true;
+      }
       if (parseFloat(style.fontSize) === 0) return true;
       const rects = textRects(src).filter((r) => r.width >= 1 && r.height >= 1);
       if (!rects.length) return true;
@@ -143,8 +173,10 @@ if (!globalThis.__a11yContrastCheck) {
       if (el.closest(DISABLED_CONTROL)) return true;
       const aria = el.closest('[aria-disabled="true"]');
       if (aria && aria.matches(ARIA_CONTROL)) return true;
+      // The label of a disabled control, native or aria-disabled.
       const label = el.closest('label');
-      return !!(label && label.control && label.control.disabled);
+      const control = label && label.control;
+      return !!(control && (control.disabled || control.getAttribute('aria-disabled') === 'true'));
     }
 
     // -------------------------------------------------------- the colors
@@ -259,6 +291,7 @@ if (!globalThis.__a11yContrastCheck) {
       // background together into what is under the faded element (a card at
       // opacity 0.9). Exact when nothing between the base and the outermost
       // faded element paints; otherwise a review.
+      let faded = false;
       if (baseEl && !imageSeen) {
         let outer = 1;
         let top = null;
@@ -281,10 +314,13 @@ if (!globalThis.__a11yContrastCheck) {
           } else {
             fgOut = C.blend(fgOut, under, outer);
             bg = C.blend(bg, under, outer);
+            faded = true;
           }
         }
       }
-      return { fg: fgOut, rawAlpha: fg.a * opacity, painted, bg, baseEl, unsure, soft };
+      // faded: the base is translucent after compositing, so what is under it
+      // shows through, and the overlap search must not stop at it.
+      return { fg: fgOut, rawAlpha: fg.a * opacity, painted, bg, baseEl, faded, unsure, soft };
     }
 
     // The opaque color that the background layers from `start` up make (the
@@ -347,11 +383,11 @@ if (!globalThis.__a11yContrastCheck) {
     function boxOverlap(src, r, baseEl, run) {
       if (!run.painters) run.painters = offWindowPainters();
       for (const { e, r: pr } of run.painters) {
+        // The cheap box test first: most painters do not overlap the text.
+        if (!(pr.left < r.right && pr.right > r.left && pr.top < r.bottom && pr.bottom > r.top)) continue;
         if (composedContains(e, src.el) || composedContains(src.el, e)) continue;
         if (baseEl && !composedContains(baseEl, e)) continue;
-        if (pr.left < r.right && pr.right > r.left && pr.top < r.bottom && pr.bottom > r.top) {
-          return `it may sit over another element (<${e.tagName.toLowerCase()}>)`;
-        }
+        return `it may sit over another element (<${e.tagName.toLowerCase()}>)`;
       }
       return null;
     }
@@ -414,9 +450,17 @@ if (!globalThis.__a11yContrastCheck) {
         for (const b of document.querySelectorAll('#__a11y-overlay [data-a11y-contrast]')) b.remove();
       }
 
+      const textDone = new Set();
       for (const src of sources) {
         const el = src.el;
         if (SKIP_TAGS.has(el.tagName) || isTool(el)) continue;
+        // One text source per element: a host can have both slotted text and
+        // text directly in its shadow root, and they share one selector (one
+        // fingerprint). The first one is measured.
+        if (src.kind === 'text') {
+          if (textDone.has(el)) continue;
+          textDone.add(el);
+        }
         // SVG text is painted with `fill`, not `color`: out of scope.
         if (el.closest('svg')) continue;
         const style = getComputedStyle(el);
@@ -430,11 +474,16 @@ if (!globalThis.__a11yContrastCheck) {
           break;
         }
         measured++;
-        const over = overlapReason(src, colors.baseEl, run, style);
+        // A base made translucent by group opacity shows what is under it, so
+        // the overlap search does not stop at it then.
+        const over = overlapReason(src, colors.faded ? null : colors.baseEl, run, style);
         if (over) colors.unsure.push(over);
 
-        const size = parseFloat(style.fontSize);
-        const weight = parseInt(style.fontWeight, 10) || 400;
+        // A placeholder can have its own font (a 12px placeholder in a 24px
+        // field): its size and weight set the threshold.
+        const fontStyle = src.kind === 'placeholder' ? getComputedStyle(src.el, '::placeholder') : style;
+        const size = parseFloat(fontStyle.fontSize);
+        const weight = parseInt(fontStyle.fontWeight, 10) || 400;
         const large = C.isLargeText(size, weight);
         const ratio = C.wcagRatio(colors.fg, colors.bg);
         const lc = C.apcaLc(colors.fg, colors.bg);
