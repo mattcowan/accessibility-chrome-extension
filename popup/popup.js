@@ -699,7 +699,7 @@ const CHECKERS = [
   { id: 'auto-update', tool: 'auto-update', wcag: '2.2.2', buttonId: 'run-auto-update', kind: 'auto-update',
     files: [...MECHANISM, LIVE, 'checkers/auto-update.js'],
     batchDefault: false },
-  { id: 'motion', tool: 'motion', wcag: '2.2.2', buttonId: 'run-motion', kind: 'simple',
+  { id: 'motion', tool: 'motion', wcag: '2.2.2', criteria: '2.2.2 and 2.3.3', buttonId: 'run-motion', kind: 'simple',
     files: [...MECHANISM, 'checkers/motion-check.js'], fnName: 'motion', allFrames: true,
     batchDefault: true },
   { id: 'audio', tool: 'audio', wcag: '1.4.2', buttonId: 'run-audio', kind: 'audio',
@@ -746,10 +746,13 @@ const CHECKERS = [
     probe: true, batchDefault: false },
 ];
 
-// Adds a note to the tool's '(page)' finding, or adds one as a review. One
-// '(page)' finding per tool keeps the diff fingerprint unique.
+// Adds a note to the tool's '(page)' finding for this criterion, or adds one
+// as a review. One '(page)' finding per tool|wcag keeps the diff fingerprint
+// unique. Matching the criterion too keeps the fingerprint stable: the motion
+// checker's own '(page)' note is 2.3.3 and comes and goes with reduced motion,
+// so a 2.2.2 note joined to "any (page)" moved between fingerprints.
 function addPageNote(findings, tool, wcag, note) {
-  const page = findings.find((f) => f.selector === '(page)');
+  const page = findings.find((f) => f.selector === '(page)' && f.wcag === wcag);
   if (page) page.details += ` ${note}`;
   else findings.push({ tool, wcag, severity: 'review', selector: '(page)', snippet: '', details: note });
 }
@@ -765,7 +768,7 @@ function noteFailedFrames(entry, results, findings) {
     entry.tool,
     entry.wcag,
     `The ${entry.tool} check failed in ${failed} frame${failed === 1 ? '' : 's'}, so content there was not checked. ` +
-      `Check those frames by hand (WCAG ${entry.wcag}).`
+      `Check those frames by hand (WCAG ${entry.criteria || entry.wcag}).`
   );
 }
 
@@ -1027,10 +1030,8 @@ async function execTables(entry, { draw = true, focus = null } = {}) {
     findings.push(...(r.result.findings || []));
   }
   if (failed) {
-    findings.push({
-      tool: 'tables', wcag: '1.3.1', severity: 'review', selector: '(page)', snippet: '',
-      details: `The Tables check failed in ${failed} frame${failed === 1 ? '' : 's'}, so tables there were not checked. Check the tables in those frames by hand (WCAG 1.3.1, TT section 14).`,
-    });
+    addPageNote(findings, 'tables', '1.3.1',
+      `The Tables check failed in ${failed} frame${failed === 1 ? '' : 's'}, so tables there were not checked. Check the tables in those frames by hand (WCAG 1.3.1, TT section 14).`);
   }
   let note = '';
   if (!ax || !ax.ok) {
@@ -1040,9 +1041,7 @@ async function execTables(entry, { draw = true, focus = null } = {}) {
   } else if (ax.truncated) {
     note = 'The page has more tables than the tool reads Chrome roles for. Some tables have no Chrome role.';
   }
-  if (note && tables.length) {
-    findings.push({ tool: 'tables', wcag: '1.3.1', severity: 'review', selector: '(page)', snippet: '', details: note });
-  }
+  if (note && tables.length) addPageNote(findings, 'tables', '1.3.1', note);
   ownTablesStamp = `${Date.now()}-${Math.random()}`;
   await chrome.storage.session.set({ [tablesKey()]: { url: tab.url, tables, stamp: ownTablesStamp } });
   renderTables(tables, focus);
@@ -1289,10 +1288,8 @@ async function execCssPosition(entry, { draw = true } = {}) {
     findings.push(...r.result.findings);
   }
   if (failed) {
-    findings.push({
-      tool: 'css-position', wcag: '1.3.2', severity: 'review', selector: '(page)', snippet: '',
-      details: `The CSS positioning check failed in ${failed} frame${failed === 1 ? '' : 's'}, so content positioned with CSS there was not checked. Check the reading order in those frames by hand (WCAG 1.3.2, TT 15.B).`,
-    });
+    addPageNote(findings, 'css-position', '1.3.2',
+      `The CSS positioning check failed in ${failed} frame${failed === 1 ? '' : 's'}, so content positioned with CSS there was not checked. Check the reading order in those frames by hand (WCAG 1.3.2, TT 15.B).`);
   }
   const stored = await storeToolFindings('css-position', findings);
   if (draw) $('toggle-css-position-overlay').textContent = 'Hide overlay';

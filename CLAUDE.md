@@ -37,7 +37,9 @@ bundler, no TypeScript**. Loaded unpacked from the repo root.
   `batchCleanup` removes the overrides (batch only — the individual button leaves
   them applied); the slow hover probe runs last. Each entry's `wcag` is the criterion
   of the `(page)` review for a frame whose checker threw (`noteFailedFrames`: a null
-  frame result is a crash, never "0 findings"; every registry kind reports it) and of
+  frame result is a crash, never "0 findings"; every registry kind reports it through
+  `addPageNote`, which joins a note to the `(page)` finding with the SAME tool|wcag —
+  joining to any `(page)` moved motion's note between 2.2.2 and 2.3.3 runs) and of
   the headless runner's review for a checker the batch could not run. `runBatch`
   writes its outcome to session `batch:${tabId}` = `{at, ran, total, errors: [{id,
   tool, wcag, error, skipped}]}` — the headless runner's end-of-batch signal. The

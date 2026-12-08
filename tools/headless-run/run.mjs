@@ -130,6 +130,10 @@ function parseCli(argv, registry) {
   // Run selected runs the hover probe's own static pass, never both.
   if (ids.has('hover-probe')) ids.delete('hover-static');
 
+  if (values.json === '-' && values.csv === '-') {
+    throw new UsageError('Only one of --json and --csv can write to stdout ("-").');
+  }
+
   const settle = Number(values.settle);
   const timeout = Number(values.timeout);
   if (!Number.isFinite(settle) || settle < 0) throw new UsageError('--settle takes milliseconds (0 or more).');
@@ -160,9 +164,20 @@ const TYPES = {
 // A local file's folder over http on 127.0.0.1 (extensions cannot inject
 // into file:// pages without a per-extension setting).
 async function serveFolder(root) {
+  // A root at the top of a drive ("C:\") already ends in the separator.
+  const prefix = root.endsWith(path.sep) ? root : root + path.sep;
   const server = http.createServer((req, res) => {
-    const p = path.join(root, decodeURIComponent(new URL(req.url, 'http://x').pathname));
-    if (!p.startsWith(root + path.sep) || !fs.existsSync(p) || fs.statSync(p).isDirectory()) {
+    let rel;
+    try {
+      rel = decodeURIComponent(new URL(req.url, 'http://x').pathname);
+    } catch {
+      // A malformed %-escape (src="100%.png"). Uncaught, it would end the
+      // process with code 1, which means "a fail finding".
+      res.writeHead(400).end('Bad request');
+      return;
+    }
+    const p = path.join(root, rel);
+    if (!p.startsWith(prefix) || !fs.existsSync(p) || fs.statSync(p).isDirectory()) {
       res.writeHead(404).end('Not found');
       return;
     }
@@ -185,8 +200,12 @@ async function resolveTarget(target) {
   let file;
   let suffix = '';
   if (url && url.protocol === 'file:') {
-    file = fileURLToPath(new URL(url.origin + url.pathname));
     suffix = url.search + url.hash;
+    // Not url.origin + url.pathname: a file URL's origin is the string "null".
+    const bare = new URL(url.href);
+    bare.search = '';
+    bare.hash = '';
+    file = fileURLToPath(bare);
   } else if (url && url.protocol.length > 2) {
     // (a one-letter "protocol" is a Windows drive letter: a file path)
     throw new UsageError(`Extensions cannot run on ${url.protocol} pages. Give an http(s) URL or a local file.`);
@@ -247,7 +266,15 @@ function addRunError(findings, err, url, timestamp) {
 async function run(opts, registry, columns) {
   const { chromium } = loadPlaywright();
   const work = fs.mkdtempSync(path.join(os.tmpdir(), 'a11y-headless-'));
-  const removeWork = () => fs.rmSync(work, { recursive: true, force: true });
+  // On Windows a Chromium child (crashpad) can still hold a profile file at
+  // exit. A throw here would replace the exit code, so it only logs.
+  const removeWork = () => {
+    try {
+      fs.rmSync(work, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 });
+    } catch (e) {
+      log(`Could not remove the temporary folder ${work}: ${e.code || e.message}`);
+    }
+  };
   process.on('exit', removeWork);
   const ext = stage(work);
   const { url, server } = await resolveTarget(opts.target);
@@ -282,7 +309,15 @@ async function run(opts, registry, columns) {
 
     // Reloaded with the page as the active tab, the popup binds to it.
     await popup.reload();
-    await popup.waitForFunction(() => document.getElementById('report-summary'));
+    // Wait for init to bind: #report-summary is static HTML, so it proves
+    // nothing. setRestrictedUI runs early in refreshForActiveTab, and
+    // initBatchSelection (which ticks at least one box: parseCli always
+    // selects one) runs only after refreshForActiveTab has finished.
+    await popup.waitForFunction(
+      () => !document.getElementById('restricted-msg').hidden || document.querySelector('.batch-select:checked'),
+      null,
+      { timeout: 15000 }
+    );
     const tab = await popup.evaluate(async () => {
       const [t] = await chrome.tabs.query({ active: true, currentWindow: true });
       return t && { id: t.id, url: t.url };
