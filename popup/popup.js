@@ -267,14 +267,17 @@ function wireEmulation() {
 
 const findingsKey = () => `findings:${tab.id}`;
 
-async function getStore() {
-  const key = findingsKey();
+// target: {id, url} of the tab, taken by the caller before any await (the
+// side panel can switch `tab` during one).
+async function getStore(target = tab) {
+  const t = { id: target.id, url: target.url };
+  const key = `findings:${t.id}`;
   const stored = await chrome.storage.session.get(key);
-  const store = stored[key] ?? { url: tab.url, tools: {} };
+  const store = stored[key] ?? { url: t.url, tools: {} };
   // One report per page: if this tab has navigated to a different URL since
   // findings were stored, start fresh rather than stacking sites in one report.
-  if (normUrl(store.url) !== normUrl(tab.url)) {
-    return { url: tab.url, tools: {} };
+  if (normUrl(store.url) !== normUrl(t.url)) {
+    return { url: t.url, tools: {} };
   }
   return store;
 }
@@ -283,8 +286,12 @@ async function getStore() {
 // Input watcher). Status and "resolved" are still computed against the last
 // finished run, but the history is not overwritten, so a finding found seconds
 // earlier in the same session stays "new". The tool's Stop writes it (final).
-async function storeToolFindings(tool, rawFindings, { final = true } = {}) {
-  const url = tab.url;
+// target: the tab the findings belong to. It is taken once, here (or from the
+// caller, who took it before the run): the side panel can switch `tab` while
+// this function awaits, and findings must never be stored under another tab.
+async function storeToolFindings(tool, rawFindings, { final = true, target = tab } = {}) {
+  const t = { id: target.id, url: target.url };
+  const url = t.url;
   const now = new Date().toISOString();
   // A finding may carry its own url: the Input watcher logs a field on the
   // page the tab has since navigated away from.
@@ -301,11 +308,12 @@ async function storeToolFindings(tool, rawFindings, { final = true } = {}) {
     .map((f) => ({ ...f, status: 'resolved', timestamp: now }));
   if (final) await chrome.storage.local.set({ [histKey]: { findings: stamped } });
 
-  const store = await getStore();
+  const store = await getStore(t);
   store.url = url;
   store.tools[tool] = { findings: stamped, resolved };
-  await chrome.storage.session.set({ [findingsKey()]: store });
-  renderReport(store);
+  await chrome.storage.session.set({ [`findings:${t.id}`]: store });
+  // Draw only when this page still shows that tab's report.
+  if (tab && tab.id === t.id) renderReport(store);
   return { findings: stamped, resolved };
 }
 
@@ -1315,6 +1323,11 @@ const CONTRAST_CHECKS_DEFAULT = { aa: true, aaa: false, apca: true };
 const CONTRAST_CHECK_IDS = { aa: 'contrast-aa', aaa: 'contrast-aaa', apca: 'contrast-apca' };
 const CONTRAST_MAX_ROWS = 300;
 const CONTRAST_STORE_MAX = 1000;
+// True from the moment a clear parks focus on Run until focus moves again.
+let contrastFocusParked = false;
+document.addEventListener('focusin', () => {
+  contrastFocusParked = false;
+});
 const contrastKey = () => `contrast:${tab.id}`;
 let ownContrastStamp = null;
 
@@ -1395,15 +1408,20 @@ async function execContrast(entry) {
   // the 10 MB session quota on a page with thousands of problems.
   const rank = { fail: 0, warn: 1, review: 2 };
   const kept = [...items].sort((a, b) => rank[a.severity] - rank[b.severity]).slice(0, CONTRAST_STORE_MAX);
-  const data = { url: tab.url, items: kept, total: items.length, checks, measured, truncated, stamp: ownContrastStamp };
+  // Every write below uses the tab the run started on (`target`), never the
+  // mutable `tab`, which the side panel can switch during an await.
+  const tableKey = `contrast:${target.id}`;
+  const data = { url: target.url, items: kept, total: items.length, checks, measured, truncated, stamp: ownContrastStamp };
   renderContrast(data);
   try {
-    await chrome.storage.session.set({ [contrastKey()]: data });
+    await chrome.storage.session.set({ [tableKey]: data });
   } catch (e) {
-    // The table on screen is this run's; only a reopened popup loses it.
+    // The old table must not come back in a reopened popup next to the new
+    // badges: remove it. The table on screen is this run's.
+    await chrome.storage.session.remove(tableKey).catch(() => {});
     banner(`The contrast table could not be kept for this tab (${e && e.message ? e.message : e}). The report below has the findings.`);
   }
-  const stored = await storeToolFindings('contrast', findings);
+  const stored = await storeToolFindings('contrast', findings, { target });
   return {
     tool: 'contrast',
     count: stored.findings.length,
@@ -1451,11 +1469,17 @@ function renderContrast(data, keep = null) {
     const inside = panel.contains(document.activeElement);
     panel.hidden = true;
     body.replaceChildren();
-    if (inside) $('run-contrast').focus();
+    if (inside) {
+      $('run-contrast').focus();
+      contrastFocusParked = true; // set after focus(): its focusin clears it
+    }
     return;
   }
   const active = document.activeElement;
-  const leftByClear = !active || [document.body, $('report-summary'), $('run-contrast')].includes(active);
+  // Run counts as "left by the clear" only while focus is still parked there;
+  // a tester who moved focus (even back to Run) is not pulled to the table.
+  const leftByClear =
+    !active || [document.body, $('report-summary')].includes(active) || (active === $('run-contrast') && contrastFocusParked);
   const hadFocus = panel.contains(active) || (!!keep && leftByClear);
   const focusSel = keep && leftByClear ? keep.selector : hadFocus && active.dataset ? active.dataset.selector : null;
 

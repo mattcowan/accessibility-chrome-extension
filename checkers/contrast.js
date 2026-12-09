@@ -127,13 +127,16 @@ if (!globalThis.__a11yContrastCheck) {
     const VIS = { checkOpacity: true, checkVisibilityCSS: true };
     function hidden(src, style) {
       const el = src.el;
-      if (style.display === 'contents') {
+      const contents = style.display === 'contents';
+      if (contents) {
         // No box of its own, so checkVisibility() is false although its text
-        // renders: use its own visibility, then the nearest ancestor with a box.
+        // renders. Its own visibility decides (it can be visible inside a
+        // visibility: hidden ancestor, as CSS allows); the nearest ancestor
+        // with a box is checked for a box and opacity only, not visibility.
         if (style.visibility !== 'visible') return true;
         let box = composedParent(el);
         while (box && getComputedStyle(box).display === 'contents') box = composedParent(box);
-        if (box && box.checkVisibility && !box.checkVisibility(VIS)) return true;
+        if (box && box.checkVisibility && !box.checkVisibility({ checkOpacity: true })) return true;
       } else if (el.checkVisibility && !el.checkVisibility(VIS)) {
         return true;
       }
@@ -144,6 +147,8 @@ if (!globalThis.__a11yContrastCheck) {
       // and overflow-x: hidden would otherwise hide every text on the page.
       for (let n = el; n && n !== document.body && n !== document.documentElement; n = composedParent(n)) {
         const s = n === el ? style : getComputedStyle(n);
+        // A display: contents element has a 0×0 rect and clips nothing.
+        if (s.display === 'contents') continue;
         const box = n.getBoundingClientRect();
         const tiny = box.width <= 2 || box.height <= 2;
         if (tiny && (s.overflow !== 'visible' || s.clip !== 'auto')) return true;
@@ -244,6 +249,7 @@ if (!globalThis.__a11yContrastCheck) {
       // A filter or blend mode anywhere above the text changes what shows.
       for (let n = src.el; n; n = composedParent(n)) {
         const s = styleOf(n);
+        if (s.display === 'contents') continue; // no box: paints nothing
         if (s.filter !== 'none' || (s.backdropFilter && s.backdropFilter !== 'none')) unsure.push(`${tag(n)} has a CSS filter`);
         if (s.mixBlendMode !== 'normal') unsure.push(`${tag(n)} has a blend mode`);
       }
@@ -260,6 +266,9 @@ if (!globalThis.__a11yContrastCheck) {
       let imageSeen = false;
       for (let n = src.el; n; n = composedParent(n)) {
         const s = styleOf(n);
+        // display: contents generates no box, so its background, opacity and
+        // filter paint nothing (its inherited text styles still apply).
+        if (s.display === 'contents') continue;
         if (s.backgroundImage !== 'none') {
           bgImage(n, s);
           imageSeen = true;
@@ -296,7 +305,9 @@ if (!globalThis.__a11yContrastCheck) {
         let outer = 1;
         let top = null;
         for (let m = baseEl; m; m = composedParent(m)) {
-          const op = parseFloat(styleOf(m).opacity);
+          const sm = styleOf(m);
+          if (sm.display === 'contents') continue; // its opacity applies to no box
+          const op = parseFloat(sm.opacity);
           if (op < 1) {
             outer *= op;
             top = m;
@@ -306,6 +317,7 @@ if (!globalThis.__a11yContrastCheck) {
           let between = false;
           for (let m = composedParent(baseEl); m && m !== composedParent(top); m = composedParent(m)) {
             const s = styleOf(m);
+            if (s.display === 'contents') continue;
             if (s.backgroundImage !== 'none' || (C.parseColor(s.backgroundColor) || { a: 0 }).a > 0) between = true;
           }
           const under = between ? null : backgroundFrom(composedParent(top), unsure);
@@ -330,6 +342,7 @@ if (!globalThis.__a11yContrastCheck) {
       let color = null;
       for (let n = start; n; n = composedParent(n)) {
         const s = getComputedStyle(n);
+        if (s.display === 'contents') continue;
         if (s.backgroundImage !== 'none') {
           unsure.push(`a faded element is over <${n.tagName.toLowerCase()}>, which has a background image`);
           return null;
@@ -454,13 +467,12 @@ if (!globalThis.__a11yContrastCheck) {
       for (const src of sources) {
         const el = src.el;
         if (SKIP_TAGS.has(el.tagName) || isTool(el)) continue;
-        // One text source per element: a host can have both slotted text and
-        // text directly in its shadow root, and they share one selector (one
-        // fingerprint). The first one is measured.
-        if (src.kind === 'text') {
-          if (textDone.has(el)) continue;
-          textDone.add(el);
-        }
+        // One measured text source per element: a host can have both its own
+        // light text and text directly in its shadow root, and they share one
+        // selector (one fingerprint). The first one that is MEASURED counts:
+        // light text that is not rendered (no slot) must not block the
+        // shadow text, so the mark is set only after the eligibility checks.
+        if (src.kind === 'text' && textDone.has(el)) continue;
         // SVG text is painted with `fill`, not `color`: out of scope.
         if (el.closest('svg')) continue;
         const style = getComputedStyle(el);
@@ -473,6 +485,7 @@ if (!globalThis.__a11yContrastCheck) {
           truncated = true;
           break;
         }
+        if (src.kind === 'text') textDone.add(el);
         measured++;
         // A base made translucent by group opacity shows what is under it, so
         // the overlap search does not stop at it then.

@@ -1114,6 +1114,11 @@ async function silentSections() {
       shows: [...document.querySelectorAll('#contrast-rows .contrast-reveal')].length,
     }));
     const items = await env.popup.evaluate(async (k) => ((await chrome.storage.session.get(k))[k] || {}).items || [], `contrast:${tabId}`);
+    const pwRow = items.find((it) => it.selector === '#pw');
+    const tableText = await env.popup.evaluate(() => document.getElementById('contrast-table').textContent);
+    check('[contrast] the stored table and the popup table show the password masked',
+      !!pwRow && pwRow.text === '•••' && !JSON.stringify(items).includes('secret-value-123') && !tableText.includes('secret-value-123'),
+      JSON.stringify(pwRow));
     check('[contrast] the table shows, with AA, AAA and APCA columns', !table.hidden && ['AA', 'AAA', 'APCA'].every((h) => table.head.includes(h)), JSON.stringify(table));
     check('[contrast] the table has one row (with a row header and a Show button) per element with a problem',
       table.rows === items.length && table.rowHeaders === items.length && table.shows === items.length && items.length > 0, JSON.stringify({ table, items: items.length }));

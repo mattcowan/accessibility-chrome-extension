@@ -138,6 +138,15 @@
     <input id="ad-input" aria-disabled="true" style="font-size:16px;color:#000;background:#fff">
   </p>
   <p class="case">Text in a <span id="contents-text" style="display:contents;color:#aaa" data-expect="fail" data-expect-aaa="fail" data-expect-apca="warn">display: contents span</span> is checked.</p>
+  <!-- display: contents has no box, so its own background paints nothing:
+       this black text sits on the black band. -->
+  <div class="case" style="background:#000;padding:0.25rem"><span id="contents-bg" style="display:contents;background:#fff;color:#000" data-expect="fail" data-expect-aaa="fail" data-expect-apca="warn">Black text in a display: contents span whose white background is not painted</span></div>
+  <!-- A visible display: contents child inside a visibility: hidden parent
+       still renders (CSS allows the override). -->
+  <div class="case" style="visibility:hidden"><span id="contents-vis" style="display:contents;visibility:visible;color:#aaa" data-expect="fail" data-expect-aaa="fail" data-expect-apca="warn">Visible text in a hidden parent</span></div>
+  <!-- Light text with no slot is not rendered; the host's shadow-root text is,
+       and must still be measured. -->
+  <div class="case" id="host-mixed" style="color:#aaa" data-expect="fail" data-expect-aaa="fail" data-expect-apca="warn">Light text with no slot (not rendered).</div>
   <!-- A slotted span: it renders inside the shadow root's black box, not on
        the white host, so white text passes. -->
   <div class="case" id="slot-host" style="background:#fff"><span id="slotted-text" style="color:#fff" data-expect="pass" data-expect-aaa="pass" data-expect-apca="pass">White text in a slot, on a black box</span></div>
@@ -179,6 +188,8 @@
       '<div style="background:#000;padding:0.25rem"><slot></slot></div>';
     document.getElementById('shadow-direct').attachShadow({ mode: 'open' }).textContent =
       'Light gray text directly in a shadow root.';
+    document.getElementById('host-mixed').attachShadow({ mode: 'open' }).textContent =
+      'Light gray shadow-root text beside unslotted light text.';
   </script>
 </body>
 </html>
