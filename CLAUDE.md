@@ -377,7 +377,12 @@ bundler, no TypeScript**. Loaded unpacked from the repo root.
   `msg.tabId` win (`inject`/`pageCall`/`callChecker` take an optional last `tabId`), and
   the contrast run sends both requests to its start tab. The panel's `contrast:`
   listener skips the removal the run made itself (`contrastSelfRemoved`), or it hid the
-  new table after a failed write.
+  new table after a failed write. Fourth round: the run marks that removal only when a
+  table is stored (removing a missing key fires no change, and the mark then skipped
+  the next real clear) and clears the mark before each write; the `findings:` listener
+  also checks `refreshToken` (a refresh that started during the read has not set `tab`
+  yet). `execContrast` keeps the EXACT url comparison, not `showsTarget`: a hash router
+  changes the page on a hash-only change, and normUrl drops the hash.
 - `checkers/form-labels.js` (1.3.1 / TT 5.C, registry `kind: 'simple'`, allFrames,
   batchable) — group with no group label is `fail`, `review` when a member has
   aria-describedby, every member has table headers (bulk select), or a member's

@@ -588,9 +588,9 @@ async function highlightAllForTool(tool) {
   try {
     const t = { id: tab.id, url: tab.url };
     const store = await getStore(t);
-    // The side panel switched tabs during the read: these are another tab's
-    // findings, so highlight nothing.
-    if (!tab || tab.id !== t.id) return;
+    // The side panel switched tabs, or the tab went to another page, during
+    // the read: these findings are not for the page shown, so highlight nothing.
+    if (!showsTarget(t)) return;
     const items = ((store.tools[tool] && store.tools[tool].findings) || [])
       .filter((f) => isRevealable(f.selector))
       .map((f) => ({ selector: f.selector, severity: f.severity }));
@@ -1431,15 +1431,22 @@ async function execContrast(entry) {
   const tableKey = `contrast:${target.id}`;
   const data = { url: target.url, items: kept, total: items.length, checks, measured, truncated, stamp: ownContrastStamp };
   renderContrast(data);
+  // A marker an earlier removal left (it fired no change) must not skip a
+  // later, real clear.
+  contrastSelfRemoved.delete(tableKey);
   try {
     await chrome.storage.session.set({ [tableKey]: data });
   } catch (e) {
     // The old table must not come back in a reopened popup next to the new
     // badges: remove it. The table on screen is this run's.
     // The side panel's storage listener must not treat this removal as
-    // "cleared" and hide the new table on screen.
-    contrastSelfRemoved.add(tableKey);
-    await chrome.storage.session.remove(tableKey).catch(() => {});
+    // "cleared" and hide the new table on screen. Mark it only when a table
+    // is stored: removing a missing key fires no change to consume the mark.
+    const had = await chrome.storage.session.get(tableKey).then((s) => !!s[tableKey], () => false);
+    if (had) {
+      contrastSelfRemoved.add(tableKey);
+      await chrome.storage.session.remove(tableKey).catch(() => contrastSelfRemoved.delete(tableKey));
+    }
     banner(`The contrast table could not be kept for this tab (${e && e.message ? e.message : e}). The report below has the findings.`);
   }
   const stored = await storeToolFindings('contrast', findings, { target });
@@ -2415,10 +2422,13 @@ async function init() {
     chrome.storage.session.onChanged.addListener((changes) => {
       if (tab && changes[`findings:${tab.id}`] && !restricted) {
         // getStore keeps the tab it was given, so check that the panel still
-        // shows it before drawing (a tab switch during the read).
+        // shows it before drawing (a tab switch during the read). A refresh
+        // that started during the read has not set `tab` yet while it waits
+        // for the active tab: its token says this read is stale too.
         const t = { id: tab.id, url: tab.url };
+        const token = refreshToken;
         getStore(t).then((store) => {
-          if (showsTarget(t)) renderReport(store);
+          if (token === refreshToken && showsTarget(t)) renderReport(store);
         });
       }
       const t = tab && changes[`tables:${tab.id}`];
