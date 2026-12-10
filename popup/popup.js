@@ -104,8 +104,10 @@ function setBusy(button, on) {
 
 const isBusy = (button) => button.getAttribute('aria-disabled') === 'true';
 
+// msg.tabId, when given, wins: a run that must stay on the tab it started on
+// passes it (the side panel can switch `tab` while a request is pending).
 function send(msg) {
-  return chrome.runtime.sendMessage({ ...msg, tabId: tab.id });
+  return chrome.runtime.sendMessage({ ...msg, tabId: msg.tabId ?? tab.id });
 }
 
 // Every injection goes through the SW (#15). A chrome.scripting call from
@@ -119,17 +121,18 @@ async function exec(msg) {
   return res.results;
 }
 
-async function inject(files, allFrames = false) {
-  await exec({ files, allFrames });
+// tabId: optional; the current `tab` when left out.
+async function inject(files, allFrames = false, tabId) {
+  await exec({ files, allFrames, tabId });
 }
 
 // globalThis[global][method](...args) in the page -> [{frameId, result}].
-function pageCall(global, method, args = [], allFrames = false) {
-  return exec({ global, method, args, allFrames });
+function pageCall(global, method, args = [], allFrames = false, tabId) {
+  return exec({ global, method, args, allFrames, tabId });
 }
 
-function callChecker(name, arg = null, allFrames = false) {
-  return pageCall('__a11yCheckers', name, [arg], allFrames);
+function callChecker(name, arg = null, allFrames = false, tabId) {
+  return pageCall('__a11yCheckers', name, [arg], allFrames, tabId);
 }
 
 async function hoverCall(method, index) {
@@ -267,6 +270,9 @@ function wireEmulation() {
 
 const findingsKey = () => `findings:${tab.id}`;
 
+// Is this page still showing the target tab ({id, url}) on the same page?
+const showsTarget = (t) => !!tab && tab.id === t.id && normUrl(tab.url) === normUrl(t.url);
+
 // target: {id, url} of the tab, taken by the caller before any await (the
 // side panel can switch `tab` during one).
 async function getStore(target = tab) {
@@ -312,8 +318,9 @@ async function storeToolFindings(tool, rawFindings, { final = true, target = tab
   store.url = url;
   store.tools[tool] = { findings: stamped, resolved };
   await chrome.storage.session.set({ [`findings:${t.id}`]: store });
-  // Draw only when this page still shows that tab's report.
-  if (tab && tab.id === t.id) renderReport(store);
+  // Draw only when this page still shows that tab's report, on the same page
+  // (a navigation in the same tab during the store starts a new report).
+  if (showsTarget(t)) renderReport(store);
   return { findings: stamped, resolved };
 }
 
@@ -579,7 +586,11 @@ async function revealFinding({ selector, severity }) {
 async function highlightAllForTool(tool) {
   banner('');
   try {
-    const store = await getStore();
+    const t = { id: tab.id, url: tab.url };
+    const store = await getStore(t);
+    // The side panel switched tabs during the read: these are another tab's
+    // findings, so highlight nothing.
+    if (!tab || tab.id !== t.id) return;
     const items = ((store.tools[tool] && store.tools[tool].findings) || [])
       .filter((f) => isRevealable(f.selector))
       .map((f) => ({ selector: f.selector, severity: f.severity }));
@@ -678,17 +689,19 @@ function watchFindings(events) {
 // final: true only from Stop, which writes the run history.
 async function syncWatchFindings(state, { final = false } = {}) {
   if (!tab || restricted) return;
+  // One tab for the whole sync: the side panel can switch `tab` during an await.
+  const t = { id: tab.id, url: tab.url };
   if (state === undefined) {
-    const key = `watch:${tab.id}`;
+    const key = `watch:${t.id}`;
     state = (await chrome.storage.session.get(key))[key];
   }
   if (!state || !state.events || !state.events.length) return;
   const derived = watchFindings(state.events);
-  const store = await getStore();
+  const store = await getStore(t);
   const existing = (store.tools['input-watcher'] && store.tools['input-watcher'].findings) || [];
   const fresh = new Set(derived.map(fingerprint));
   const kept = existing.filter((f) => !fresh.has(fingerprint(f)));
-  await storeToolFindings('input-watcher', [...kept, ...derived], { final });
+  await storeToolFindings('input-watcher', [...kept, ...derived], { final, target: t });
 }
 
 // ------------------------------------------------------------ checker wiring
@@ -1330,6 +1343,9 @@ document.addEventListener('focusin', () => {
 });
 const contrastKey = () => `contrast:${tab.id}`;
 let ownContrastStamp = null;
+// `contrast:` keys this page removed itself (after a failed table write); the
+// side panel's storage listener skips that one change.
+const contrastSelfRemoved = new Set();
 
 async function contrastChecks() {
   const stored = (await chrome.storage.local.get('contrastChecks')).contrastChecks;
@@ -1367,8 +1383,10 @@ async function execContrast(entry) {
   if (!checks.aa && !checks.aaa && !checks.apca) {
     throw new Error('Turn on at least one contrast check (WCAG AA, WCAG AAA or APCA).');
   }
-  await inject([...LIBS, ...entry.files], true);
-  const results = await callChecker('contrast', { checks, draw: true }, true);
+  // Both requests go to the tab the run started on, even if the side panel
+  // switches `tab` (and back) while one is pending.
+  await inject([...LIBS, ...entry.files], true, target.id);
+  const results = await callChecker('contrast', { checks, draw: true }, true, target.id);
   if (!tab || tab.id !== target.id || tab.url !== target.url) {
     throw new Error('The tab changed during the contrast check. Run it again on the tab to check.');
   }
@@ -1418,6 +1436,9 @@ async function execContrast(entry) {
   } catch (e) {
     // The old table must not come back in a reopened popup next to the new
     // badges: remove it. The table on screen is this run's.
+    // The side panel's storage listener must not treat this removal as
+    // "cleared" and hide the new table on screen.
+    contrastSelfRemoved.add(tableKey);
     await chrome.storage.session.remove(tableKey).catch(() => {});
     banner(`The contrast table could not be kept for this tab (${e && e.message ? e.message : e}). The report below has the findings.`);
   }
@@ -2393,14 +2414,24 @@ async function init() {
     // panel's report too. Shared storage is last-write-wins by design.
     chrome.storage.session.onChanged.addListener((changes) => {
       if (tab && changes[`findings:${tab.id}`] && !restricted) {
-        getStore().then(renderReport);
+        // getStore keeps the tab it was given, so check that the panel still
+        // shows it before drawing (a tab switch during the read).
+        const t = { id: tab.id, url: tab.url };
+        getStore(t).then((store) => {
+          if (showsTarget(t)) renderReport(store);
+        });
       }
       const t = tab && changes[`tables:${tab.id}`];
       if (t && !restricted && !(t.newValue && t.newValue.stamp === ownTablesStamp)) {
         renderStoredTables();
       }
-      const ct = tab && changes[`contrast:${tab.id}`];
-      if (ct && !restricted && !(ct.newValue && ct.newValue.stamp === ownContrastStamp)) {
+      const ckey = tab && `contrast:${tab.id}`;
+      const ct = ckey && changes[ckey];
+      // Skip our own stores (stamp) and our own removal after a failed write
+      // (the table on screen is that run's, and it stays).
+      if (ct && !ct.newValue && contrastSelfRemoved.delete(ckey)) {
+        // own removal
+      } else if (ct && !restricted && !(ct.newValue && ct.newValue.stamp === ownContrastStamp)) {
         renderStoredContrast();
       }
     });

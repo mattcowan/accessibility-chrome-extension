@@ -368,7 +368,16 @@ bundler, no TypeScript**. Loaded unpacked from the repo root.
   host's shadow-root text). `storeToolFindings` and `getStore` take the tab ONCE at
   their start (`target`, default `tab`) and render the report only if that tab is still
   shown — for every checker; `execContrast` passes the tab its run started on and
-  removes a stale `contrast:` entry when the table write fails.
+  removes a stale `contrast:` entry when the table write fails. Third round: because
+  `getStore` keeps the tab it was given, every caller that DRAWS or ACTS on the result
+  checks `showsTarget(t)` (same tab id AND same normalized URL) first — the panel's
+  `findings:` listener, `storeToolFindings`, Highlight all; the old URL comparison inside
+  `getStore` used to hide a tab switch during the read by returning an empty store.
+  `syncWatchFindings` takes one tab for the whole sync. `send()` lets an explicit
+  `msg.tabId` win (`inject`/`pageCall`/`callChecker` take an optional last `tabId`), and
+  the contrast run sends both requests to its start tab. The panel's `contrast:`
+  listener skips the removal the run made itself (`contrastSelfRemoved`), or it hid the
+  new table after a failed write.
 - `checkers/form-labels.js` (1.3.1 / TT 5.C, registry `kind: 'simple'`, allFrames,
   batchable) — group with no group label is `fail`, `review` when a member has
   aria-describedby, every member has table headers (bulk select), or a member's
