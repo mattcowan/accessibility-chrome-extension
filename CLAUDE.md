@@ -52,7 +52,7 @@ bundler, no TypeScript**. Loaded unpacked from the repo root.
   per-tab (after navigating, the toolbar icon must be clicked to re-grant).
 - `checkers/*.js` — injected as CLASSIC scripts (not modules) into the page's isolated
   world. Injection order: `checkers/lib/selector.js`, `checkers/lib/findings.js`,
-  (optional `overlay.js` / `accname.js` / `mechanism.js` / `table.js` / `forms.js` / `live.js`), then the checker file.
+  (optional `overlay.js` / `accname.js` / `mechanism.js` / `table.js` / `forms.js` / `live.js` / `contrast.js`), then the checker file.
   `checkers/lib/resolve.js` (`__a11yResolve`) is the exact inverse of selector.js's
   `" >>> "` shadow-path format — used by the popup's click-a-finding reveal /
   highlight-all; keep the two formats consistent. `checkers/live-regions.js` is a
@@ -281,13 +281,113 @@ bundler, no TypeScript**. Loaded unpacked from the repo root.
   while linearized undoes it, measures, and re-applies; hide ends it.
 - `checkers/reflow-scan.js` (1.4.10) and `checkers/text-spacing.js` (1.4.12) skip
   the extension's own page layers (`isTool`: `[id^="__a11y"]`, `.__a11y-live-panel`,
-  the same test forms.js/table.js/auto-update.js use — five copies with no build step,
-  so a change to the test changes all five). Overlay boxes keep the page
+  the same test forms.js/table.js/auto-update.js/contrast.js use — six copies with no
+  build step, so a change to the test changes all six). Overlay boxes keep the page
   position they were drawn at, so after the 320 px override they read as 1.4.10
   fails (#31). Skipped, not hidden during the measurement: hiding restyles a
   layer the tester turned on, and the overlays' own observers would see it. A badge
   past 320 px can still give the page a scroll bar the page did not cause;
   **Clear overlays** removes it.
+- `checkers/contrast.js` (1.4.3 `fail`, 1.4.6 `fail`, APCA `warn` with wcag `'APCA'`;
+  registry `kind: 'contrast'`, allFrames, batchable, after css-position and before
+  text-spacing) — `{checks: {aa, aaa, apca}, draw}` → `{items, findings, measured,
+  truncated}`. The checks are `chrome.storage.local` `contrastChecks` (default AA +
+  APCA), read at Run; the popup table is session `contrast:${tabId}` = `{url, items,
+  checks, measured, stamp}` (stamp: the side panel re-renders only a table it did not
+  store, as Tables does). The math is `checkers/lib/contrast.js` (`__a11yContrast`, no
+  DOM except the canvas color fallback, so verify.mjs loads it with `vm`): WCAG 2.2
+  luminance (0.04045), ratio NOT rounded before the comparison; APCA is OUR OWN code
+  for 0.0.98G-4g with the SA98G constants unchanged — never copy `apca-w3` (custom
+  license: non-commercial, web content only), and the name "APCA" may only be used for
+  a correct implementation, so keep the `[contrast]` known-value checks (−68.541 is
+  apca-w3's README sample; the code matched color.js exactly on 2000 random pairs,
+  2026-12-07). APCA levels are from "APCA in a Nutshell" (Lc 45/60/75/90 minimum size
+  per weight; a weight between two listed ones uses the lighter one's size), NOT the
+  apca-w3 lookup table. Text smaller or thinner than every listed size is judged against
+  Lc 90 (`needLc`; decided by Matt 2026-12-08 — a warn on every small text whatever its
+  contrast was a typography rule, not a contrast verdict). Background = the element's and its composed ancestors' background
+  colors blended until one is opaque, else white. Opacity below that background fades
+  the text into it; opacity on it or above it fades text AND background together into
+  what is behind the outermost faded element (`backgroundFrom`) — a card at opacity 0.9
+  is computed, not reviewed (motion.html's fading cards gave 4 needless reviews).
+  Anything that makes the colors uncertain (background image/gradient, filter or blend
+  mode on ANY ancestor, background-clip:text, opacity over a semi-transparent layer
+  inside the faded group or over a painted layer between the background and the faded
+  element, another painting element under the text) → ONE `review`, ALWAYS keyed
+  `1.4.3` whatever checks are on (a key that followed the checkboxes reset the diff
+  history when they changed — PR #44 review). text-shadow/stroke are "soft" reasons
+  (`colors.soft`): a review only when the measured colors fail an enabled check (a 21:1
+  pair with a faint shadow is noise). Never a fail and never a skip (WAVE skips these;
+  gradient text has a TRANSPARENT fill, so the transparent-text skip must not apply when
+  a clipped background or a stroke paints the glyphs). No opaque background up to the
+  root → `canvasColor`: white, or Chrome's dark Canvas `rgb(18,18,18)` when the used
+  scheme is dark — read the computed `color-scheme`, and the `<meta name="color-scheme">`
+  when it reads `normal` (the meta does NOT show in the computed property; both verified
+  2026-12-07); in a subframe → the `FRAME_BARE` reason (an iframe's canvas is
+  transparent), which the run folds into ONE `(page)` review per frame (a widget frame
+  gave a review per text); the table keeps those rows with `unsure`. The popup merges
+  every frame's `(page)` notes (bare frame, element cap, failed frames) into one
+  `contrast|1.4.3|(page)` finding. Overlap:
+  `elementsFromPoint` at the first text line's center in the window, stopping at the
+  base (opaque background) element — also when the base IS the text element, where it
+  sits at index `at`; outside the window, and for `pointer-events: none` text (left out
+  of `elementsFromPoint`: floating labels), `boxOverlap`: the first line against every
+  painting element that is not fixed/sticky (not only positioned ones: css-position.html's
+  hero has a normal-flow `<img>` under absolute text) and is INSIDE the base, so both
+  paths agree whatever the scroll position. Hidden text (checkVisibility with opacity,
+  screen-reader-only clip walked up to — not including — body, outside the root's
+  scrollable area measured from the root box, RTL-aware — never `x + scrollX < 0`),
+  transparent text, disabled CONTROLS (`button/input/select/textarea:disabled`, and
+  `aria-disabled="true"` only on an element that matches a control selector) and their
+  labels — not all text in a `<fieldset disabled>` or an `aria-disabled` wrapper — and
+  anything in `<svg>` (painted by `fill`) are skipped. Sources: own text nodes, input
+  values (submit/reset with no value show "Submit"/"Reset"), `<textarea>` as a field (its
+  text node has no client rects), a single-row `<select>`'s selected option, and the
+  placeholder (`getComputedStyle(input, '::placeholder')`, its `opacity` blended in). A
+  Run removes its own badges first (`data-a11y-contrast`) and leaves other checkers', and
+  draws the new ones AFTER the measuring loop (a badge write between layout reads forces
+  a relayout per element). From the PR #44 CodeRabbit round (2026-12-08): the walk is the
+  FLAT tree (`composedParent` follows `assignedSlot` first — a slotted span renders in
+  its slot's box, not on the host); text directly in a shadow root has no parent element
+  and is a `{el: host, nodes}` source; a `display: contents` element has no box, so
+  `checkVisibility()` is false although its text renders — its own `visibility` and the
+  nearest boxed ancestor decide; a base made translucent by group opacity (`faded`) does
+  NOT stop the overlap search; a placeholder's own font (`::placeholder`) sets its
+  threshold; large bold text starts at exactly 14pt = 18.6667px (18.66px is not large);
+  Lc 90 also lists 24px at weight 200. `findings.js` `snippet()` redacts a password
+  input's `value` attribute for EVERY checker (the clone, not the page). The popup
+  aborts a contrast run whose tab changed (side panel), stores at most 1000 table rows
+  (`total` keeps the real count), writes the three checkboxes as one object from the
+  page (no read-modify-write) and syncs them across popup and side panel through
+  `storage.local.onChanged`. Second CodeRabbit round: a `display: contents` element has
+  no box, so EVERY color walk skips its background, opacity, filter and blend mode (its
+  inherited text styles still apply), and the tiny-box hidden test skips it; its own
+  `visibility` decides (it can be visible inside a hidden parent), and the boxed
+  ancestor is checked with `checkVisibility({checkOpacity: true})` only. A text source
+  is marked done only once it is measured (unslotted light text must not block the
+  host's shadow-root text). `storeToolFindings` and `getStore` take the tab ONCE at
+  their start (`target`, default `tab`) and render the report only if that tab is still
+  shown — for every checker; `execContrast` passes the tab its run started on and
+  removes a stale `contrast:` entry when the table write fails. Third round: because
+  `getStore` keeps the tab it was given, every caller that DRAWS or ACTS on the result
+  checks `showsTarget(t)` (same tab id AND same normalized URL) first — the panel's
+  `findings:` listener, `storeToolFindings`, Highlight all; the old URL comparison inside
+  `getStore` used to hide a tab switch during the read by returning an empty store.
+  `syncWatchFindings` takes one tab for the whole sync. `send()` lets an explicit
+  `msg.tabId` win (`inject`/`pageCall`/`callChecker` take an optional last `tabId`), and
+  the contrast run sends both requests to its start tab. The panel's `contrast:`
+  listener skips the removal the run made itself (`contrastSelfRemoved`), or it hid the
+  new table after a failed write. Fourth round: the run marks that removal only when a
+  table is stored (removing a missing key fires no change, and the mark then skipped
+  the next real clear) and clears the mark before each write; the `findings:` listener
+  also checks `refreshToken` (a refresh that started during the read has not set `tab`
+  yet) and `refreshPending` (one that started BEFORE the listener fired and still waits
+  for `tabs.query`). Fifth round: `renderStoredContrast`/`renderStoredTables` take the
+  key and tab before the read and draw only if `showsTarget` — they used to compute
+  the key again after the await, so a stale read found nothing under the new tab's key
+  and emptied its table. The stored tables match the page by `normUrl` (hash dropped),
+  like the report: a skip link or table-of-contents link must keep the table. `execContrast` keeps the EXACT url comparison, not `showsTarget`: a hash router
+  changes the page on a hash-only change, and normUrl drops the hash.
 - `checkers/form-labels.js` (1.3.1 / TT 5.C, registry `kind: 'simple'`, allFrames,
   batchable) — group with no group label is `fail`, `review` when a member has
   aria-describedby, every member has table headers (bulk select), or a member's
@@ -518,7 +618,7 @@ bundler, no TypeScript**. Loaded unpacked from the repo root.
   with sound, and `--all` runs both. The `[#15]` activation guard stays in the
   default run: it reads `hasBeenActive` and `play()` rejection, which muting does
   not change. Run `--audio` only when the user says sound is OK, and before handing
-  over a change to `audio-check.js`, `audio-hook.js`, `mechanism.js` or Reload and record. 435 checks in the default (muted) run on 2026-12-07 with #31 and #33 together; two earlier runs of the same tree stalled in the error-capture and input-watcher sections (logging stopped, then `popup.reload` timed out) under heavy machine load and passed on re-runs. 423 checks in the default (muted) run on 2026-12-07 after #31 and its review (+17 `[reflow]`; the audio sections were not re-run). `[batch] Run selected runs the auto-update checker` timed out once (30 s for a 10 s watch plus motion) and passed on the re-run. 418 checks in the default (muted) run on 2026-10-31 after the headless runner (#33, +12 `[cli]`/frame-crash). 457 checks on 2026-10-20 after the #6 popup fixes, their peer review and PR #35 round 1: 406 in the default (muted) run (+20 `[popup #6]`) + 51 with `--audio`. 437 checks on 2026-10-19 after CSS positioning (#29, +50) and four PR #30 review rounds: 386 in the default (muted) run + 51 with `--audio` (the audio count is from before the reviews; no audio code changed). `[locator] reopened popup shows "Stop locator"` failed once and passed on the re-run — a timing flake in the popup-reload wait. All `[#15]` checks failing at once, "fresh page" included, means the page got real input: the browsers are headed and take focus, so a click or keystroke from someone using the machine gives activation. Re-run with hands off. 387 checks on 2026-10-15 after the #27 peer review (377 after the Tables checker, +102); 275 on 2026-10-09 after the PR #26 review (267 before it, 249 before the earlier review rounds; 208 before, 123 before the TT section 5 tools, 58 before #20). It stages
+  over a change to `audio-check.js`, `audio-hook.js`, `mechanism.js` or Reload and record. 618 checks in the default (muted) run on 2026-12-09 after the second PR #44 CodeRabbit round (+183 `[contrast]`). 608 checks in the default (muted) run on 2026-12-08 after the PR #44 CodeRabbit round (+173 `[contrast]`, with #31 and #33 merged). 582 checks in the default (muted) run on 2026-12-08 with #31, #33 and the color contrast checker together. 553 checks in the default (muted) run on 2026-12-08 after the color contrast checker and two review rounds (+147 `[contrast]`). 435 checks in the default (muted) run on 2026-12-07 with #31 and #33 together; two earlier runs of the same tree stalled in the error-capture and input-watcher sections (logging stopped, then `popup.reload` timed out) under heavy machine load and passed on re-runs. 423 checks in the default (muted) run on 2026-12-07 after #31 and its review (+17 `[reflow]`; the audio sections were not re-run). `[batch] Run selected runs the auto-update checker` timed out once (30 s for a 10 s watch plus motion) and passed on the re-run. 418 checks in the default (muted) run on 2026-10-31 after the headless runner (#33, +12 `[cli]`/frame-crash). 457 checks on 2026-10-20 after the #6 popup fixes, their peer review and PR #35 round 1: 406 in the default (muted) run (+20 `[popup #6]`) + 51 with `--audio`. 437 checks on 2026-10-19 after CSS positioning (#29, +50) and four PR #30 review rounds: 386 in the default (muted) run + 51 with `--audio` (the audio count is from before the reviews; no audio code changed). `[locator] reopened popup shows "Stop locator"` failed once and passed on the re-run — a timing flake in the popup-reload wait. All `[#15]` checks failing at once, "fresh page" included, means the page got real input: the browsers are headed and take focus, so a click or keystroke from someone using the machine gives activation. Re-run with hands off. 387 checks on 2026-10-15 after the #27 peer review (377 after the Tables checker, +102); 275 on 2026-10-09 after the PR #26 review (267 before it, 249 before the earlier review rounds; 208 before, 123 before the TT section 5 tools, 58 before #20). It stages
   a copy of the extension with `host_permissions: ["<all_urls>"]` added (in the OS temp
   folder), launches `chromium.launchPersistentContext` with `--load-extension`, opens
   `chrome-extension://<id>/popup/popup.html` in a tab, and drives the real popup buttons,

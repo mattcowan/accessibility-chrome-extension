@@ -32,6 +32,8 @@ const LIVE_FILES = [...LIBS, LIVE, 'checkers/live-regions.js'];
 const TABLE_LIB = 'checkers/lib/table.js';
 const TABLE_FILES = ['checkers/lib/resolve.js', TABLE_LIB, 'checkers/tables.js'];
 const CSS_POSITION_FILES = ['checkers/css-position.js'];
+// Color contrast: the math (WCAG ratio, APCA) and the page walk.
+const CONTRAST_FILES = [OVERLAY, 'checkers/lib/contrast.js', 'checkers/contrast.js'];
 // Form-field helpers (group labels, table headers, nearby text) for the three
 // Trusted Tester section 5 tools.
 const FORMS = ['checkers/lib/accname.js', TABLE_LIB, 'checkers/lib/forms.js'];
@@ -102,8 +104,10 @@ function setBusy(button, on) {
 
 const isBusy = (button) => button.getAttribute('aria-disabled') === 'true';
 
+// msg.tabId, when given, wins: a run that must stay on the tab it started on
+// passes it (the side panel can switch `tab` while a request is pending).
 function send(msg) {
-  return chrome.runtime.sendMessage({ ...msg, tabId: tab.id });
+  return chrome.runtime.sendMessage({ ...msg, tabId: msg.tabId ?? tab.id });
 }
 
 // Every injection goes through the SW (#15). A chrome.scripting call from
@@ -117,17 +121,18 @@ async function exec(msg) {
   return res.results;
 }
 
-async function inject(files, allFrames = false) {
-  await exec({ files, allFrames });
+// tabId: optional; the current `tab` when left out.
+async function inject(files, allFrames = false, tabId) {
+  await exec({ files, allFrames, tabId });
 }
 
 // globalThis[global][method](...args) in the page -> [{frameId, result}].
-function pageCall(global, method, args = [], allFrames = false) {
-  return exec({ global, method, args, allFrames });
+function pageCall(global, method, args = [], allFrames = false, tabId) {
+  return exec({ global, method, args, allFrames, tabId });
 }
 
-function callChecker(name, arg = null, allFrames = false) {
-  return pageCall('__a11yCheckers', name, [arg], allFrames);
+function callChecker(name, arg = null, allFrames = false, tabId) {
+  return pageCall('__a11yCheckers', name, [arg], allFrames, tabId);
 }
 
 async function hoverCall(method, index) {
@@ -265,14 +270,20 @@ function wireEmulation() {
 
 const findingsKey = () => `findings:${tab.id}`;
 
-async function getStore() {
-  const key = findingsKey();
+// Is this page still showing the target tab ({id, url}) on the same page?
+const showsTarget = (t) => !!tab && tab.id === t.id && normUrl(tab.url) === normUrl(t.url);
+
+// target: {id, url} of the tab, taken by the caller before any await (the
+// side panel can switch `tab` during one).
+async function getStore(target = tab) {
+  const t = { id: target.id, url: target.url };
+  const key = `findings:${t.id}`;
   const stored = await chrome.storage.session.get(key);
-  const store = stored[key] ?? { url: tab.url, tools: {} };
+  const store = stored[key] ?? { url: t.url, tools: {} };
   // One report per page: if this tab has navigated to a different URL since
   // findings were stored, start fresh rather than stacking sites in one report.
-  if (normUrl(store.url) !== normUrl(tab.url)) {
-    return { url: tab.url, tools: {} };
+  if (normUrl(store.url) !== normUrl(t.url)) {
+    return { url: t.url, tools: {} };
   }
   return store;
 }
@@ -281,8 +292,12 @@ async function getStore() {
 // Input watcher). Status and "resolved" are still computed against the last
 // finished run, but the history is not overwritten, so a finding found seconds
 // earlier in the same session stays "new". The tool's Stop writes it (final).
-async function storeToolFindings(tool, rawFindings, { final = true } = {}) {
-  const url = tab.url;
+// target: the tab the findings belong to. It is taken once, here (or from the
+// caller, who took it before the run): the side panel can switch `tab` while
+// this function awaits, and findings must never be stored under another tab.
+async function storeToolFindings(tool, rawFindings, { final = true, target = tab } = {}) {
+  const t = { id: target.id, url: target.url };
+  const url = t.url;
   const now = new Date().toISOString();
   // A finding may carry its own url: the Input watcher logs a field on the
   // page the tab has since navigated away from.
@@ -299,11 +314,13 @@ async function storeToolFindings(tool, rawFindings, { final = true } = {}) {
     .map((f) => ({ ...f, status: 'resolved', timestamp: now }));
   if (final) await chrome.storage.local.set({ [histKey]: { findings: stamped } });
 
-  const store = await getStore();
+  const store = await getStore(t);
   store.url = url;
   store.tools[tool] = { findings: stamped, resolved };
-  await chrome.storage.session.set({ [findingsKey()]: store });
-  renderReport(store);
+  await chrome.storage.session.set({ [`findings:${t.id}`]: store });
+  // Draw only when this page still shows that tab's report, on the same page
+  // (a navigation in the same tab during the store starts a new report).
+  if (showsTarget(t)) renderReport(store);
   return { findings: stamped, resolved };
 }
 
@@ -317,6 +334,7 @@ const BADGE_BY_TOOL = {
   'form-labels': 'badge-form-labels',
   tables: 'badge-tables',
   'css-position': 'badge-css-position',
+  contrast: 'badge-contrast',
   'error-capture': 'badge-error-capture',
   'input-watcher': 'badge-input-watcher',
   'target-size': 'badge-target-size',
@@ -350,10 +368,11 @@ function renderBadge(tool, findings) {
 }
 
 async function clearFindingsStore() {
-  await chrome.storage.session.remove([findingsKey(), tablesKey(), batchKey()]);
+  await chrome.storage.session.remove([findingsKey(), tablesKey(), batchKey(), contrastKey()]);
   for (const id of Object.values(BADGE_BY_TOOL)) $(id).hidden = true;
   renderReport({ url: tab.url, tools: {} });
   renderTables(null);
+  renderContrast(null);
 }
 
 function allFindings(store) {
@@ -567,7 +586,11 @@ async function revealFinding({ selector, severity }) {
 async function highlightAllForTool(tool) {
   banner('');
   try {
-    const store = await getStore();
+    const t = { id: tab.id, url: tab.url };
+    const store = await getStore(t);
+    // The side panel switched tabs, or the tab went to another page, during
+    // the read: these findings are not for the page shown, so highlight nothing.
+    if (!showsTarget(t)) return;
     const items = ((store.tools[tool] && store.tools[tool].findings) || [])
       .filter((f) => isRevealable(f.selector))
       .map((f) => ({ selector: f.selector, severity: f.severity }));
@@ -666,17 +689,19 @@ function watchFindings(events) {
 // final: true only from Stop, which writes the run history.
 async function syncWatchFindings(state, { final = false } = {}) {
   if (!tab || restricted) return;
+  // One tab for the whole sync: the side panel can switch `tab` during an await.
+  const t = { id: tab.id, url: tab.url };
   if (state === undefined) {
-    const key = `watch:${tab.id}`;
+    const key = `watch:${t.id}`;
     state = (await chrome.storage.session.get(key))[key];
   }
   if (!state || !state.events || !state.events.length) return;
   const derived = watchFindings(state.events);
-  const store = await getStore();
+  const store = await getStore(t);
   const existing = (store.tools['input-watcher'] && store.tools['input-watcher'].findings) || [];
   const fresh = new Set(derived.map(fingerprint));
   const kept = existing.filter((f) => !fresh.has(fingerprint(f)));
-  await storeToolFindings('input-watcher', [...kept, ...derived], { final });
+  await storeToolFindings('input-watcher', [...kept, ...derived], { final, target: t });
 }
 
 // ------------------------------------------------------------ checker wiring
@@ -720,6 +745,10 @@ const CHECKERS = [
   // Reads layout, so it runs before text-spacing applies its overrides.
   { id: 'css-position', tool: 'css-position', wcag: '1.3.2', buttonId: 'run-css-position', kind: 'css-position',
     files: CSS_POSITION_FILES,
+    batchDefault: true },
+  // Reads the page's colors and text sizes, so it too runs before text-spacing.
+  { id: 'contrast', tool: 'contrast', wcag: '1.4.3', buttonId: 'run-contrast', kind: 'contrast',
+    files: CONTRAST_FILES,
     batchDefault: true },
   { id: 'target-size', tool: 'target-size', wcag: '2.5.8', buttonId: 'run-target-size', kind: 'simple',
     files: [OVERLAY, 'checkers/target-size.js'], fnName: 'targetSize', allFrames: true,
@@ -1236,9 +1265,13 @@ function tableItem(t, i) {
   return li;
 }
 
+// As renderStoredContrast: key and tab taken before the read.
 async function renderStoredTables(focus = null) {
-  const stored = (await chrome.storage.session.get(tablesKey()))[tablesKey()];
-  renderTables(stored && normUrl(stored.url) === normUrl(tab.url) ? stored.tables : null, focus);
+  const t = { id: tab.id, url: tab.url };
+  const key = `tables:${t.id}`;
+  const stored = (await chrome.storage.session.get(key))[key];
+  if (!showsTarget(t)) return;
+  renderTables(stored && normUrl(stored.url) === normUrl(t.url) ? stored.tables : null, focus);
 }
 
 // Save the tester's Data / Layout choice ('auto' removes it), then check
@@ -1296,6 +1329,275 @@ async function execCssPosition(entry, { draw = true } = {}) {
   return { tool: 'css-position', count: stored.findings.length, note: `${moved} moved, ${changed} out of reading order` };
 }
 
+// ------------------------------------------------------------ Color contrast
+
+// Color contrast (1.4.3 / 1.4.6 / APCA). The three checks are a preference
+// in chrome.storage.local `contrastChecks`, read at Run (a change applies to
+// the next Run). The table (one row per element with a problem) is kept in
+// chrome.storage.session `contrast:${tabId}` = {url, items, checks, stamp},
+// so a reopened popup and the side panel show it.
+const CONTRAST_CHECKS_DEFAULT = { aa: true, aaa: false, apca: true };
+const CONTRAST_CHECK_IDS = { aa: 'contrast-aa', aaa: 'contrast-aaa', apca: 'contrast-apca' };
+const CONTRAST_MAX_ROWS = 300;
+const CONTRAST_STORE_MAX = 1000;
+// True from the moment a clear parks focus on Run until focus moves again.
+let contrastFocusParked = false;
+document.addEventListener('focusin', () => {
+  contrastFocusParked = false;
+});
+const contrastKey = () => `contrast:${tab.id}`;
+let ownContrastStamp = null;
+// `contrast:` keys this page removed itself (after a failed table write); the
+// side panel's storage listener skips that one change.
+const contrastSelfRemoved = new Set();
+
+async function contrastChecks() {
+  const stored = (await chrome.storage.local.get('contrastChecks')).contrastChecks;
+  return { ...CONTRAST_CHECKS_DEFAULT, ...(stored || {}) };
+}
+
+function showContrastChecks(checks) {
+  for (const [k, id] of Object.entries(CONTRAST_CHECK_IDS)) $(id).checked = !!checks[k];
+}
+
+async function initContrastChecks() {
+  showContrastChecks(await contrastChecks());
+  for (const id of Object.values(CONTRAST_CHECK_IDS)) {
+    // Each change writes all three boxes as they show now. A read-modify-
+    // write per box let two quick changes overwrite each other.
+    $(id).addEventListener('change', async () => {
+      const cur = Object.fromEntries(Object.entries(CONTRAST_CHECK_IDS).map(([k, boxId]) => [k, $(boxId).checked]));
+      await chrome.storage.local.set({ contrastChecks: cur });
+      announce('Contrast checks saved. They apply at the next Run.');
+    });
+  }
+  // The popup and the side panel can both be open: a change in one updates
+  // the boxes in the other, so the boxes always show the checks a Run uses.
+  chrome.storage.local.onChanged.addListener((changes) => {
+    if (changes.contrastChecks) showContrastChecks({ ...CONTRAST_CHECKS_DEFAULT, ...(changes.contrastChecks.newValue || {}) });
+  });
+}
+
+async function execContrast(entry) {
+  // The side panel can switch tabs while the checker runs. Results from one
+  // tab must never be stored under another, so a run whose tab changed stops
+  // (as Reload and record does).
+  const target = { id: tab.id, url: tab.url };
+  const checks = await contrastChecks();
+  if (!checks.aa && !checks.aaa && !checks.apca) {
+    throw new Error('Turn on at least one contrast check (WCAG AA, WCAG AAA or APCA).');
+  }
+  // Both requests go to the tab the run started on, even if the side panel
+  // switches `tab` (and back) while one is pending.
+  await inject([...LIBS, ...entry.files], true, target.id);
+  const results = await callChecker('contrast', { checks, draw: true }, true, target.id);
+  if (!tab || tab.id !== target.id || tab.url !== target.url) {
+    throw new Error('The tab changed during the contrast check. Run it again on the tab to check.');
+  }
+  const items = [];
+  const findings = [];
+  const pageNotes = [];
+  let measured = 0;
+  let failed = 0;
+  let truncated = false;
+  for (const r of results) {
+    // A null result is a frame whose checker threw (the exec route nulls a
+    // subframe error), not a frame with good contrast.
+    if (!r.result) {
+      failed++;
+      continue;
+    }
+    measured += r.result.measured;
+    truncated = truncated || !!r.result.truncated;
+    items.push(...r.result.items);
+    for (const f of r.result.findings) (f.selector === '(page)' ? pageNotes : findings).push(f);
+  }
+  if (failed) {
+    pageNotes.push({ details: `The contrast check failed in ${failed} frame${failed === 1 ? '' : 's'}, so text there was not checked. Check the text in those frames by hand.` });
+  }
+  // Each frame can give its own '(page)' note (a frame with no background,
+  // the element cap). One finding keeps tool|wcag|(page) unique; the key is
+  // always 1.4.3, like the checker's reviews.
+  if (pageNotes.length) {
+    findings.push({
+      tool: 'contrast', wcag: '1.4.3', severity: 'review', selector: '(page)', snippet: '',
+      details: [...new Set(pageNotes.map((f) => f.details))].join(' '),
+    });
+  }
+  ownContrastStamp = `${Date.now()}-${Math.random()}`;
+  // The stored table keeps the worst CONTRAST_STORE_MAX rows (the table shows
+  // CONTRAST_MAX_ROWS; the report has every finding), so it stays far below
+  // the 10 MB session quota on a page with thousands of problems.
+  const rank = { fail: 0, warn: 1, review: 2 };
+  const kept = [...items].sort((a, b) => rank[a.severity] - rank[b.severity]).slice(0, CONTRAST_STORE_MAX);
+  // Every write below uses the tab the run started on (`target`), never the
+  // mutable `tab`, which the side panel can switch during an await.
+  const tableKey = `contrast:${target.id}`;
+  const data = { url: target.url, items: kept, total: items.length, checks, measured, truncated, stamp: ownContrastStamp };
+  renderContrast(data);
+  // A marker an earlier removal left (it fired no change) must not skip a
+  // later, real clear.
+  contrastSelfRemoved.delete(tableKey);
+  try {
+    await chrome.storage.session.set({ [tableKey]: data });
+  } catch (e) {
+    // The old table must not come back in a reopened popup next to the new
+    // badges: remove it. The table on screen is this run's.
+    // The side panel's storage listener must not treat this removal as
+    // "cleared" and hide the new table on screen. Mark it only when a table
+    // is stored: removing a missing key fires no change to consume the mark.
+    const had = await chrome.storage.session.get(tableKey).then((s) => !!s[tableKey], () => false);
+    if (had) {
+      contrastSelfRemoved.add(tableKey);
+      await chrome.storage.session.remove(tableKey).catch(() => contrastSelfRemoved.delete(tableKey));
+    }
+    banner(`The contrast table could not be kept for this tab (${e && e.message ? e.message : e}). The report below has the findings.`);
+  }
+  const stored = await storeToolFindings('contrast', findings, { target });
+  return {
+    tool: 'contrast',
+    count: stored.findings.length,
+    note: `${measured} text element${measured === 1 ? '' : 's'} measured, ${items.length} with a problem`,
+  };
+}
+
+const RESULT_TEXT = { pass: 'Pass', fail: 'Fail', warn: 'Below', review: 'Review' };
+
+function resultCell(value) {
+  const td = document.createElement('td');
+  td.textContent = RESULT_TEXT[value] || value;
+  if (value !== 'pass') td.className = `result-${value}`;
+  return td;
+}
+
+function colorCell(fg, bg) {
+  const td = document.createElement('td');
+  td.className = 'contrast-colors';
+  for (const [label, c] of [['Text', fg], ['Background', bg]]) {
+    const line = document.createElement('div');
+    const sw = document.createElement('span');
+    sw.className = 'swatch';
+    sw.style.background = c;
+    sw.setAttribute('aria-hidden', 'true');
+    line.append(sw, `${label} ${c}`);
+    td.appendChild(line);
+  }
+  return td;
+}
+
+// The table holds a Show button per row, so a re-render puts focus back on
+// the same row's button (or on the table's scroll box) when it was inside.
+// `keep` ({selector}) is that focus taken by refreshForActiveTab before its
+// clear, which already moved focus out of the emptied table. It is used only
+// while focus is still where the clear left it: a tester who moved on (to a
+// checkbox, say) keeps their own focus.
+function renderContrast(data, keep = null) {
+  const panel = $('contrast-panel');
+  const body = $('contrast-rows');
+  if (!data) {
+    // Clearing a table that holds focus: put focus on the Run button, or
+    // Chrome drops it to <body> (clear findings from the popup while the
+    // side panel's Show button has focus).
+    const inside = panel.contains(document.activeElement);
+    panel.hidden = true;
+    body.replaceChildren();
+    if (inside) {
+      $('run-contrast').focus();
+      contrastFocusParked = true; // set after focus(): its focusin clears it
+    }
+    return;
+  }
+  const active = document.activeElement;
+  // Run counts as "left by the clear" only while focus is still parked there;
+  // a tester who moved focus (even back to Run) is not pulled to the table.
+  const leftByClear =
+    !active || [document.body, $('report-summary')].includes(active) || (active === $('run-contrast') && contrastFocusParked);
+  const hadFocus = panel.contains(active) || (!!keep && leftByClear);
+  const focusSel = keep && leftByClear ? keep.selector : hadFocus && active.dataset ? active.dataset.selector : null;
+
+  const { items, checks, measured } = data;
+  const total = data.total ?? items.length; // the stored rows are capped
+  const cols = [
+    ['Text', ''],
+    ['Colors', ''],
+    ['Size', 'num'],
+    ['Ratio', 'num'],
+    ['APCA Lc', 'num'],
+    ...(checks.aa ? [['AA', '']] : []),
+    ...(checks.aaa ? [['AAA', '']] : []),
+    ...(checks.apca ? [['APCA', '']] : []),
+  ];
+  $('contrast-head').replaceChildren(
+    ...cols.map(([name, cls]) => {
+      const th = document.createElement('th');
+      th.scope = 'col';
+      th.textContent = name;
+      if (cls) th.className = cls;
+      return th;
+    })
+  );
+  const rank = { fail: 0, warn: 1, review: 2 };
+  const sorted = [...items].sort((a, b) => rank[a.severity] - rank[b.severity]);
+  const shown = sorted.slice(0, CONTRAST_MAX_ROWS);
+  const rows = shown.map((it) => {
+    const tr = document.createElement('tr');
+    const th = document.createElement('th');
+    th.scope = 'row';
+    th.className = 'contrast-text';
+    const text = document.createElement('div');
+    text.textContent = it.kind === 'placeholder' ? `Placeholder: ${it.text}` : it.text;
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'secondary contrast-reveal';
+    btn.textContent = 'Show';
+    btn.dataset.selector = it.selector;
+    btn.setAttribute('aria-label', `Show “${it.text}” on the page`);
+    btn.addEventListener('click', () => revealFinding({ selector: it.selector, severity: it.severity }));
+    th.append(text, btn);
+    const size = document.createElement('td');
+    size.className = 'num';
+    size.textContent = `${it.size}px ${it.weight}${it.large ? ' (large)' : ''}`;
+    const ratio = document.createElement('td');
+    ratio.className = 'num';
+    ratio.textContent = `${it.ratio.toFixed(2)}:1${it.unsure ? '?' : ''}`;
+    const lc = document.createElement('td');
+    lc.className = 'num';
+    lc.textContent = `${it.lc}${it.apcaLevel ? ` / ${it.apcaLevel}` : ''}`;
+    tr.append(th, colorCell(it.fg, it.bg), size, ratio, lc);
+    if (checks.aa) tr.appendChild(resultCell(it.result.aa));
+    if (checks.aaa) tr.appendChild(resultCell(it.result.aaa));
+    if (checks.apca) tr.appendChild(resultCell(it.result.apca));
+    return tr;
+  });
+  body.replaceChildren(...rows);
+  const more = total - shown.length;
+  $('contrast-summary').textContent =
+    `${measured} text element${measured === 1 ? '' : 's'} measured; ${total} with a problem` +
+    (more > 0 ? ` (the first ${CONTRAST_MAX_ROWS} are shown; the report lists all)` : '') +
+    '.' +
+    (data.truncated ? ` A frame has more than 5000 elements with text, so some text was not checked (see the report).` : '') +
+    ' "?" = the tool cannot be sure of the colors. APCA Lc shows the value and the level needed.';
+  panel.hidden = false;
+  // No rows: hide the focusable scroll box too, not only the table.
+  const scroll = panel.querySelector('.contrast-scroll');
+  scroll.hidden = !items.length;
+
+  if (hadFocus && !panel.contains(document.activeElement)) {
+    const again = focusSel && [...body.querySelectorAll('.contrast-reveal')].find((b) => b.dataset.selector === focusSel);
+    (again || (scroll.hidden ? $('run-contrast') : scroll)).focus();
+  }
+}
+
+// The key and tab are taken before the read: the side panel can switch `tab`
+// during it, and a stale read must not draw (or empty) the new tab's table.
+async function renderStoredContrast(keep = null) {
+  const t = { id: tab.id, url: tab.url };
+  const key = `contrast:${t.id}`;
+  const stored = (await chrome.storage.session.get(key))[key];
+  if (!showsTarget(t)) return;
+  renderContrast(stored && normUrl(stored.url) === normUrl(t.url) ? stored : null, keep);
+}
+
 async function refreshCssPositionButtons(markers = pageMarkers()) {
   try {
     const m = await markers;
@@ -1313,6 +1615,7 @@ function execEntry(entry, opts = {}) {
   if (entry.kind === 'auto-update') return execAutoUpdate(entry);
   if (entry.kind === 'tables') return execTables(entry, { draw: !opts.batch });
   if (entry.kind === 'css-position') return execCssPosition(entry, { draw: !opts.batch });
+  if (entry.kind === 'contrast') return execContrast(entry);
   return execChecker(entry);
 }
 
@@ -1978,6 +2281,10 @@ function setRestrictedUI(on) {
 // Re-resolves the active tab and re-renders everything that is per-tab. The
 // popup runs this once; the side panel re-runs it on tab switch/navigation.
 let refreshToken = 0;
+// True while the newest refresh waits for the active tab: `tab` can still be
+// the old tab then, so the panel's findings listener must not draw (the
+// refresh reads the store itself once it has set `tab`).
+let refreshPending = false;
 // The focus a refresh took before its clear, until a refresh draws again. A
 // newer refresh can start after an older one's clear and before its redraw
 // (an SPA route change fires two close together): it uses this instead.
@@ -1986,7 +2293,14 @@ let refreshFocus = null;
 async function refreshForActiveTab() {
   const token = ++refreshToken; // last-wins guard against rapid tab switches
   const prevTabId = tab && tab.id;
-  const [active] = await chrome.tabs.query({ active: true, currentWindow: true });
+  refreshPending = true;
+  let active;
+  try {
+    [active] = await chrome.tabs.query({ active: true, currentWindow: true });
+  } finally {
+    // Only the newest refresh ends the wait; `tab` is set in the same task.
+    if (token === refreshToken) refreshPending = false;
+  }
   if (token !== refreshToken) return;
   tab = active;
   restricted = isRestricted(tab && tab.url);
@@ -2000,21 +2314,29 @@ async function refreshForActiveTab() {
   // context: focus is not carried over.
   const sameTab = prevTabId === (tab && tab.id);
   const radio = sameTab && document.activeElement && document.activeElement.closest('#tables-list input[type="radio"]');
+  // Focus on a contrast Show button, or on the table's scroll box.
+  const inContrast = sameTab && $('contrast-panel').contains(document.activeElement);
   let keep = sameTab
-    ? { report: reportFocus($('findings-groups')), table: radio ? { key: radio.dataset.key, value: radio.value } : null }
+    ? {
+        report: reportFocus($('findings-groups')),
+        table: radio ? { key: radio.dataset.key, value: radio.value } : null,
+        contrast: inContrast ? { selector: document.activeElement.dataset.selector || null } : null,
+      }
     : null;
   // Only while focus is still where an older refresh's clear left it, so a
   // tester who has moved on keeps their own focus.
   const leftByClear = [$('report-summary'), document.body].includes(document.activeElement);
-  if (keep && !keep.report && !keep.table && leftByClear && refreshFocus) keep = refreshFocus;
+  if (keep && !keep.report && !keep.table && !keep.contrast && leftByClear && refreshFocus) keep = refreshFocus;
   refreshFocus = keep;
   const reportKey = keep ? keep.report : undefined;
   const tableFocus = keep ? keep.table : null;
+  const contrastFocus = keep ? keep.contrast : null;
   banner('');
   for (const id of Object.values(BADGE_BY_TOOL)) $(id).hidden = true;
   $('batch-progress').textContent = '';
   renderReport({ url: tab && tab.url, tools: {} }, reportKey);
   renderTables(null);
+  renderContrast(null);
   if (restricted) return;
 
   const res = await send({ type: 'getState' });
@@ -2024,6 +2346,8 @@ async function refreshForActiveTab() {
   if (token !== refreshToken) return;
   renderReport(store, reportKey);
   await renderStoredTables(tableFocus);
+  if (token !== refreshToken) return;
+  await renderStoredContrast(contrastFocus);
   if (token !== refreshToken) return;
   refreshFocus = null;
   refreshTextSpacingButton();
@@ -2067,6 +2391,7 @@ async function init() {
   await refreshForActiveTab();
   initBatchSelection(); // once — the selection is a user preference, not per-tab
   initAutoUpdateSeconds(); // likewise
+  initContrastChecks(); // likewise
 
   chrome.runtime.onMessage.addListener((msg, sender) => {
     if (msg && msg.type === 'stateChanged' && tab && msg.tabId === tab.id) {
@@ -2116,11 +2441,30 @@ async function init() {
     // panel's report too. Shared storage is last-write-wins by design.
     chrome.storage.session.onChanged.addListener((changes) => {
       if (tab && changes[`findings:${tab.id}`] && !restricted) {
-        getStore().then(renderReport);
+        // getStore keeps the tab it was given, so check that the panel still
+        // shows it before drawing (a tab switch during the read). A refresh
+        // that started before or during the read has not set `tab` yet while
+        // it waits for the active tab (`refreshPending`), and one that started
+        // during the read changes the token: either way it reads the store
+        // itself, so this read does not draw.
+        const t = { id: tab.id, url: tab.url };
+        const token = refreshToken;
+        getStore(t).then((store) => {
+          if (!refreshPending && token === refreshToken && showsTarget(t)) renderReport(store);
+        });
       }
       const t = tab && changes[`tables:${tab.id}`];
       if (t && !restricted && !(t.newValue && t.newValue.stamp === ownTablesStamp)) {
         renderStoredTables();
+      }
+      const ckey = tab && `contrast:${tab.id}`;
+      const ct = ckey && changes[ckey];
+      // Skip our own stores (stamp) and our own removal after a failed write
+      // (the table on screen is that run's, and it stays).
+      if (ct && !ct.newValue && contrastSelfRemoved.delete(ckey)) {
+        // own removal
+      } else if (ct && !restricted && !(ct.newValue && ct.newValue.stamp === ownContrastStamp)) {
+        renderStoredContrast();
       }
     });
   }
