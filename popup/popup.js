@@ -1265,9 +1265,13 @@ function tableItem(t, i) {
   return li;
 }
 
+// As renderStoredContrast: key and tab taken before the read.
 async function renderStoredTables(focus = null) {
-  const stored = (await chrome.storage.session.get(tablesKey()))[tablesKey()];
-  renderTables(stored && normUrl(stored.url) === normUrl(tab.url) ? stored.tables : null, focus);
+  const t = { id: tab.id, url: tab.url };
+  const key = `tables:${t.id}`;
+  const stored = (await chrome.storage.session.get(key))[key];
+  if (!showsTarget(t)) return;
+  renderTables(stored && normUrl(stored.url) === normUrl(t.url) ? stored.tables : null, focus);
 }
 
 // Save the tester's Data / Layout choice ('auto' removes it), then check
@@ -1584,9 +1588,14 @@ function renderContrast(data, keep = null) {
   }
 }
 
+// The key and tab are taken before the read: the side panel can switch `tab`
+// during it, and a stale read must not draw (or empty) the new tab's table.
 async function renderStoredContrast(keep = null) {
-  const stored = (await chrome.storage.session.get(contrastKey()))[contrastKey()];
-  renderContrast(stored && normUrl(stored.url) === normUrl(tab.url) ? stored : null, keep);
+  const t = { id: tab.id, url: tab.url };
+  const key = `contrast:${t.id}`;
+  const stored = (await chrome.storage.session.get(key))[key];
+  if (!showsTarget(t)) return;
+  renderContrast(stored && normUrl(stored.url) === normUrl(t.url) ? stored : null, keep);
 }
 
 async function refreshCssPositionButtons(markers = pageMarkers()) {
@@ -2272,6 +2281,10 @@ function setRestrictedUI(on) {
 // Re-resolves the active tab and re-renders everything that is per-tab. The
 // popup runs this once; the side panel re-runs it on tab switch/navigation.
 let refreshToken = 0;
+// True while the newest refresh waits for the active tab: `tab` can still be
+// the old tab then, so the panel's findings listener must not draw (the
+// refresh reads the store itself once it has set `tab`).
+let refreshPending = false;
 // The focus a refresh took before its clear, until a refresh draws again. A
 // newer refresh can start after an older one's clear and before its redraw
 // (an SPA route change fires two close together): it uses this instead.
@@ -2280,7 +2293,14 @@ let refreshFocus = null;
 async function refreshForActiveTab() {
   const token = ++refreshToken; // last-wins guard against rapid tab switches
   const prevTabId = tab && tab.id;
-  const [active] = await chrome.tabs.query({ active: true, currentWindow: true });
+  refreshPending = true;
+  let active;
+  try {
+    [active] = await chrome.tabs.query({ active: true, currentWindow: true });
+  } finally {
+    // Only the newest refresh ends the wait; `tab` is set in the same task.
+    if (token === refreshToken) refreshPending = false;
+  }
   if (token !== refreshToken) return;
   tab = active;
   restricted = isRestricted(tab && tab.url);
@@ -2423,12 +2443,14 @@ async function init() {
       if (tab && changes[`findings:${tab.id}`] && !restricted) {
         // getStore keeps the tab it was given, so check that the panel still
         // shows it before drawing (a tab switch during the read). A refresh
-        // that started during the read has not set `tab` yet while it waits
-        // for the active tab: its token says this read is stale too.
+        // that started before or during the read has not set `tab` yet while
+        // it waits for the active tab (`refreshPending`), and one that started
+        // during the read changes the token: either way it reads the store
+        // itself, so this read does not draw.
         const t = { id: tab.id, url: tab.url };
         const token = refreshToken;
         getStore(t).then((store) => {
-          if (token === refreshToken && showsTarget(t)) renderReport(store);
+          if (!refreshPending && token === refreshToken && showsTarget(t)) renderReport(store);
         });
       }
       const t = tab && changes[`tables:${tab.id}`];
