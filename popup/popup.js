@@ -2397,7 +2397,8 @@ async function init() {
     // stateChanged comes only from the SW's broadcast, which has no sender.tab.
     // A content script (which a compromised page process can act as) could
     // post a false emulation state and banner text otherwise.
-    const fromWorker = !!sender && !sender.tab && (sender.url || '').startsWith(chrome.runtime.getURL(''));
+    const fromWorker =
+      !!sender && !sender.tab && sender.id === chrome.runtime.id && (sender.url || '').startsWith(chrome.runtime.getURL(''));
     if (msg && msg.type === 'stateChanged' && fromWorker && tab && msg.tabId === tab.id) {
       renderState(msg.state, null);
       if (msg.reason) banner(msg.reason);
