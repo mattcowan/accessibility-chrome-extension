@@ -58,6 +58,14 @@
     <label for="sec-pinned-field">Coupon code</label>
     <input id="sec-pinned-field" type="text" value="PINNED-SECRET-42" style="width: 200px; height: 32px;">
   </div>
+  <div id="sec-pinned-notes" style="position: fixed; bottom: 56px; left: 0; right: 0; padding: 8px; background: #ddd;">
+    <label for="sec-pinned-textarea">Notes</label>
+    <textarea id="sec-pinned-textarea" rows="1" style="width: 200px; height: 32px;">PINNED-TEXTAREA-77</textarea>
+  </div>
+  <div id="sec-pinned-editor" style="position: fixed; bottom: 112px; left: 0; right: 0; padding: 8px; background: #ccc;">
+    <div id="sec-pinned-editable" contenteditable="true" tabindex="0" aria-labelledby="sec-pinned-editor-label" style="width: 200px; min-height: 32px; background: #fff;">PINNED-EDITABLE-88</div>
+    <span id="sec-pinned-editor-label">Message</span>
+  </div>
 
   <script>
     document.getElementById('sec-announce').addEventListener('click', () => {

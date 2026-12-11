@@ -1791,6 +1791,10 @@ async function securitySections() {
   const pinned = cp.find((x) => x.selector === '#sec-pinned');
   check('[security] CSS positioning reports the pinned bar without the field\'s value',
     !!pinned && pinned.severity === 'review' && !JSON.stringify(cp).includes('PINNED-SECRET'), JSON.stringify(pinned));
+  const notes = cp.find((x) => x.selector === '#sec-pinned-notes');
+  const editor = cp.find((x) => x.selector === '#sec-pinned-editor');
+  check('[security] CSS positioning names a pinned textarea and an editable element without their text',
+    !!notes && !!editor && !/PINNED-TEXTAREA|PINNED-EDITABLE/.test(JSON.stringify(cp)), JSON.stringify({ notes, editor }));
 
   // snippet() on the cases the fixture does not report: an empty value stays
   // as it is, a hidden token and an image input's value are masked, a button
