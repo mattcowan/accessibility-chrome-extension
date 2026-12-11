@@ -921,6 +921,59 @@ async function silentSections() {
     await page.close();
   }
 
+  // ============ CDP helpers in an isolated world (audit 2026-12-10, finding 8) ============
+  // hostile-dom.html replaces parentNode, children, host, tagName, shadowRoot,
+  // querySelectorAll, getAttribute and Array.prototype.unshift / includes in
+  // the main world. The SW's listener-path and table-list helpers run in a CDP
+  // isolated world, so Keyboard access still finds the click-listener elements
+  // and Tables still gets Chrome's role for each table.
+  {
+    const { page, tabId } = await openFixture(env, 'hostile-dom.html', 800);
+    await env.popup.evaluate(async (k) => chrome.storage.session.remove(k), `findings:${tabId}`);
+    // Read in the isolated world: the page's replacements would break a main-world read.
+    const fixture = await env.popup.evaluate(async (tabId) => {
+      await chrome.scripting.executeScript({ target: { tabId }, files: ['checkers/lib/selector.js'] });
+      const [r] = await chrome.scripting.executeScript({
+        target: { tabId },
+        func: () => ({
+          hostile: document.documentElement.dataset.hostile || null,
+          chrome: [...document.querySelectorAll('[data-expect-chrome]')].map((el) => ({ id: el.id, sel: globalThis.__a11ySelector(el), role: el.dataset.expectChrome })),
+        }),
+      });
+      return r.result;
+    }, tabId);
+    check('[hostile-dom] the page replaced the DOM methods before and after load', fixture.hostile === '2', String(fixture.hostile));
+    const exps = await expectations(env, tabId);
+
+    await clickAndWait(env, 'run-keyboard-access', /^keyboard-access: \d+ findings/);
+    const kf = await storedFindings(env, tabId, 'keyboard-access');
+    for (const e of exps.filter((x) => x.tag !== 'table')) {
+      const got = severityFor(kf, e.sel, '2.1.1');
+      check(`[hostile-dom] keyboard-access #${e.id} → ${e.expect}`, got === e.expect, `got ${got}; findings: ${JSON.stringify(kf.map((x) => [x.severity, x.selector, x.details.slice(0, 90)]))}`);
+    }
+    const div = kf.find((x) => x.selector === '#hostile-listener');
+    check('[hostile-dom] #hostile-listener found through its CDP click listener', !!div && /a click listener/.test(div.details), JSON.stringify(div));
+    const span = kf.find((x) => x.selector === '#hostile-host >>> #hostile-shadow-listener');
+    check('[hostile-dom] the span in the open shadow root found through its CDP click listener', !!span && span.severity === 'review' && /a click listener/.test(span.details), JSON.stringify(kf.map((x) => x.selector)));
+    check('[hostile-dom] no keyboard-access "(page)" note: the read did not fail (a listener in a frame is skipped)', !kf.some((x) => x.selector === '(page)'), JSON.stringify(kf.filter((x) => x.selector === '(page)')));
+
+    await clickAndWait(env, 'run-tables', /^tables: \d+ findings/);
+    const tf = await storedFindings(env, tabId, 'tables');
+    for (const e of exps.filter((x) => x.tag === 'table')) {
+      const got = severityFor(tf, e.sel, '1.3.1');
+      check(`[hostile-dom] tables #${e.id} → ${e.expect}`, got === e.expect, `got ${got}; ${JSON.stringify(tf.filter((x) => x.selector === e.sel).map((x) => x.details))}`);
+    }
+    const list = await env.popup.evaluate(async (k) => ((await chrome.storage.session.get(k))[k] || {}).tables || [], `tables:${tabId}`);
+    for (const t of fixture.chrome) {
+      const s = list.find((x) => !x.frame && x.selector === t.sel);
+      check(`[hostile-dom] tables #${t.id} Chrome role ${t.role}`, s && s.chrome.status === 'ok' && s.chrome.role === t.role, JSON.stringify(s && s.chrome));
+    }
+    check('[hostile-dom] no tables "(page)" note', !tf.some((x) => x.selector === '(page)'), JSON.stringify(tf.filter((x) => x.selector === '(page)')));
+    const dbgState = await env.popup.evaluate(async (k) => (await chrome.storage.session.get(k))[k] || null, `tab:${tabId}`);
+    check('[hostile-dom] the debugger is detached after the reads', !dbgState || !dbgState.attached, JSON.stringify(dbgState));
+    await page.close();
+  }
+
   // ============ #29: CSS positioning (1.3.2 / TT 15.B) ============
   // data-expect = review (shows out of reading order) or pass (no finding).
   {
