@@ -387,9 +387,17 @@ bundler, no TypeScript**. Loaded unpacked from the repo root.
   `getStore` used to hide a tab switch during the read by returning an empty store.
   `syncWatchFindings` takes one tab for the whole sync. `send()` lets an explicit
   `msg.tabId` win (`inject`/`pageCall`/`callChecker` take an optional last `tabId`), and
-  the contrast run sends both requests to its start tab. The panel's `contrast:`
-  listener skips the removal the run made itself (`contrastSelfRemoved`), or it hid the
-  new table after a failed write. Fourth round: the run marks that removal only when a
+  the contrast run sends both requests to its start tab. Since audit finding 7
+  (2026-12-10) EVERY run does the same: it takes `takeTarget()` ({id, url}) once at its
+  start — each `exec*` through `execEntry`, `runBatch` (one target for every step, the
+  reflow gate reads that tab's state via `stateOf`, and `batch:${id}`), the toggles'
+  handlers, Clear all — and passes it to every injection, every SW message that names a
+  tab (`clickListeners`, `tableAX`, `hoverProbe`, `recordAudio`, `inputWatch`) and
+  `storeToolFindings({target})`; lists and labels are drawn only while
+  `showsTarget(target)` (`setLabel`). A side panel tab switch does not stop such a run
+  (it finishes on its own tab); contrast and the auto-update watch still stop on one.
+  The panel's `contrast:` listener skips the removal the run made itself
+  (`contrastSelfRemoved`), or it hid the new table after a failed write. Fourth round: the run marks that removal only when a
   table is stored (removing a missing key fires no change, and the mark then skipped
   the next real clear) and clears the mark before each write; the `findings:` listener
   also checks `refreshToken` (a refresh that started during the read has not set `tab`

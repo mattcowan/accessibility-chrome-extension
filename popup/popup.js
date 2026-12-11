@@ -104,6 +104,12 @@ function setBusy(button, on) {
 
 const isBusy = (button) => button.getAttribute('aria-disabled') === 'true';
 
+// The tab a run works on, {id, url}, taken ONCE at the run's start. The side
+// panel replaces `tab` on a tab switch (refreshForActiveTab); a run passes
+// its target to every step (injection, SW message, store) and draws only
+// while showsTarget(target), so it finishes on, and stores under, its own tab.
+const takeTarget = () => ({ id: tab.id, url: tab.url });
+
 // msg.tabId, when given, wins: a run that must stay on the tab it started on
 // passes it (the side panel can switch `tab` while a request is pending).
 function send(msg) {
@@ -135,16 +141,22 @@ function callChecker(name, arg = null, allFrames = false, tabId) {
   return pageCall('__a11yCheckers', name, [arg], allFrames, tabId);
 }
 
-async function hoverCall(method, index) {
-  const [res] = await pageCall('__a11yHover', method, [index]);
+async function hoverCall(method, index, tabId) {
+  const [res] = await pageCall('__a11yHover', method, [index], false, tabId);
   return res.result;
 }
 
 // The stateful tools' page markers (which ones are running).
-async function pageMarkers() {
-  await inject([OPS]);
-  const [res] = await pageCall('__a11yOps', 'markers');
+async function pageMarkers(tabId) {
+  await inject([OPS], false, tabId);
+  const [res] = await pageCall('__a11yOps', 'markers', [], false, tabId);
   return res.result;
+}
+
+// Sets a toggle's label only while this page still shows the run's tab: after
+// a side panel tab switch, the label belongs to the new tab (the refresh set it).
+function setLabel(target, el, text) {
+  if (showsTarget(target)) el.textContent = text;
 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -195,7 +207,13 @@ function renderState(state, caps) {
 
 async function applySetting(msg, revert) {
   banner('');
-  const res = await send(msg);
+  const target = takeTarget();
+  const res = await send({ ...msg, tabId: target.id });
+  // The side panel switched tabs (or the tab navigated) during the call: the
+  // refresh redrew the controls from the shown tab's real state, so neither
+  // revert nor redraw. A failure on the old tab then shows no banner on this
+  // one; that tab's controls show its real state when the tester returns.
+  if (!showsTarget(target)) return;
   if (!res || !res.ok) {
     banner(res && res.error ? res.error : 'Something went wrong applying the setting.');
     revert();
@@ -268,7 +286,7 @@ function wireEmulation() {
 
 // ------------------------------------------------------------ findings store
 
-const findingsKey = () => `findings:${tab.id}`;
+const findingsKey = (t = tab) => `findings:${t.id}`;
 
 // Is this page still showing the target tab ({id, url}) on the same page?
 const showsTarget = (t) => !!tab && tab.id === t.id && normUrl(tab.url) === normUrl(t.url);
@@ -367,10 +385,13 @@ function renderBadge(tool, findings) {
   }
 }
 
-async function clearFindingsStore() {
-  await chrome.storage.session.remove([findingsKey(), tablesKey(), batchKey(), contrastKey()]);
+// target: the tab whose findings to clear (Clear all takes it at its start).
+async function clearFindingsStore(target = takeTarget()) {
+  await chrome.storage.session.remove([findingsKey(target), tablesKey(target), batchKey(target), contrastKey(target)]);
+  // The side panel moved to another tab meanwhile: its view is not this one.
+  if (!showsTarget(target)) return;
   for (const id of Object.values(BADGE_BY_TOOL)) $(id).hidden = true;
-  renderReport({ url: tab.url, tools: {} });
+  renderReport({ url: target.url, tools: {} });
   renderTables(null);
   renderContrast(null);
 }
@@ -567,12 +588,13 @@ function renderReport(store, keep = reportFocus($('findings-groups'))) {
 async function revealFinding({ selector, severity }) {
   banner('');
   try {
-    await inject(REVEAL_FILES, true);
+    const target = takeTarget();
+    await inject(REVEAL_FILES, true, target.id);
     // All frames: findings are collected allFrames, so the selector may live in
     // an iframe — the highlight lands wherever it matches (a generic selector
     // can match in more than one frame; scrolling inside an iframe scrolls
     // that iframe's viewport, not the top page).
-    const results = await pageCall('__a11yOps', 'reveal', [selector, severity], true);
+    const results = await pageCall('__a11yOps', 'reveal', [selector, severity], true, target.id);
     if (!results.some((r) => r.result === true)) {
       banner('Element not found on the page — it may have been removed or re-rendered. Re-run the checker to refresh findings.');
     } else {
@@ -595,8 +617,8 @@ async function highlightAllForTool(tool) {
       .filter((f) => isRevealable(f.selector))
       .map((f) => ({ selector: f.selector, severity: f.severity }));
     if (!items.length) return;
-    await inject(REVEAL_FILES, true);
-    const results = await pageCall('__a11yOps', 'highlight', [items], true);
+    await inject(REVEAL_FILES, true, t.id);
+    const results = await pageCall('__a11yOps', 'highlight', [items], true, t.id);
     const hit = results.reduce((n, r) => n + (r.result || 0), 0);
     announce(`${tool}: highlighted ${Math.min(hit, items.length)} of ${items.length}`);
   } catch (e) {
@@ -687,10 +709,12 @@ function watchFindings(events) {
 // replaces its older one.
 // state: the log to use (Stop passes the final one); else read from storage.
 // final: true only from Stop, which writes the run history.
-async function syncWatchFindings(state, { final = false } = {}) {
-  if (!tab || restricted) return;
+// target: the tab of the Start/Stop run that calls it (taken at its start);
+// else the shown tab.
+async function syncWatchFindings(state, { final = false, target = null } = {}) {
+  if (!target && (!tab || restricted)) return;
   // One tab for the whole sync: the side panel can switch `tab` during an await.
-  const t = { id: tab.id, url: tab.url };
+  const t = target ? { id: target.id, url: target.url } : takeTarget();
   if (state === undefined) {
     const key = `watch:${t.id}`;
     state = (await chrome.storage.session.get(key))[key];
@@ -755,18 +779,19 @@ const CHECKERS = [
     batchDefault: true },
   { id: 'reflow', tool: 'reflow', wcag: '1.4.10', buttonId: 'run-reflow-scan', kind: 'simple',
     files: ['checkers/reflow-scan.js'], fnName: 'reflowScan',
-    gate: () => !!(lastState && lastState.reflow),
+    // state: the emulation state of the batch's own tab (see stateOf).
+    gate: (state) => !!(state && state.reflow),
     gateHint: 'enable the Reflow test toggle first',
     batchDefault: true },
   { id: 'text-spacing-analyze', tool: 'text-spacing', wcag: '1.4.12', buttonId: 'run-text-spacing', kind: 'simple',
     files: ['checkers/text-spacing.js'], fnName: 'textSpacing', allFrames: true, arg: 'analyze',
-    after: () => { $('toggle-text-spacing').textContent = 'Remove overrides'; },
+    after: (target) => setLabel(target, $('toggle-text-spacing'), 'Remove overrides'),
     // Batch only: the analyze pass leaves the overrides applied (matching the
     // single-button behavior); in a batch we remove them so they can't skew
     // anything and the page is left untouched.
-    batchCleanup: async () => {
-      await callChecker('textSpacing', 'remove', true);
-      $('toggle-text-spacing').textContent = 'Apply overrides';
+    batchCleanup: async (target) => {
+      await callChecker('textSpacing', 'remove', true, target.id);
+      setLabel(target, $('toggle-text-spacing'), 'Apply overrides');
     },
     batchDefault: true },
   { id: 'hover-static', tool: 'hover-content', wcag: '1.4.13', buttonId: null, kind: 'hover',
@@ -801,22 +826,24 @@ function noteFailedFrames(entry, results, findings) {
   );
 }
 
-async function execChecker(entry) {
+// Every exec* takes `target` ({id, url}), the tab the run started on (see
+// takeTarget), and uses it for every step: never the mutable `tab`.
+async function execChecker(entry, target) {
   const allFrames = entry.allFrames === true;
-  await inject([...LIBS, ...entry.files], allFrames);
-  const results = await callChecker(entry.fnName, entry.arg ?? null, allFrames);
+  await inject([...LIBS, ...entry.files], allFrames, target.id);
+  const results = await callChecker(entry.fnName, entry.arg ?? null, allFrames, target.id);
   const merged = results.flatMap((r) => (Array.isArray(r.result) ? r.result : []));
   noteFailedFrames(entry, results, merged);
-  const { findings } = await storeToolFindings(entry.tool, merged);
-  if (entry.after) entry.after();
+  const { findings } = await storeToolFindings(entry.tool, merged, { target });
+  if (entry.after) entry.after(target);
   return { tool: entry.tool, count: findings.length };
 }
 
-async function execHover(entry) {
+async function execHover(entry, target) {
   let probing = false;
   try {
-    await inject([...LIBS, 'checkers/lib/accname.js', 'checkers/hover-content.js']);
-    const [top] = await callChecker('hoverStatic');
+    await inject([...LIBS, 'checkers/lib/accname.js', 'checkers/hover-content.js'], false, target.id);
+    const [top] = await callChecker('hoverStatic', null, false, target.id);
     const { findings, candidates } = top.result;
 
     if (candidates.length && !entry.probe) {
@@ -829,7 +856,7 @@ async function execHover(entry) {
         details: `${candidates.length} hover/focus-reveal candidates found; the dynamic dismissability probe was skipped (batch static pass). Run the full Hover/focus content checker to verify Escape-dismissability.`,
       });
     } else if (candidates.length) {
-      const start = await send({ type: 'hoverProbe', action: 'start' });
+      const start = await send({ type: 'hoverProbe', action: 'start', tabId: target.id });
       if (!start.ok) {
         findings.push({
           tool: 'hover-content',
@@ -842,31 +869,31 @@ async function execHover(entry) {
       } else {
         probing = true;
         for (const c of candidates) {
-          const prep = await hoverCall('prepare', c.index);
+          const prep = await hoverCall('prepare', c.index, target.id);
           if (!prep || !prep.ok) continue;
           if (prep.kind === 'hover') {
-            await send({ type: 'hoverProbe', action: 'move', x: prep.x, y: prep.y });
+            await send({ type: 'hoverProbe', action: 'move', x: prep.x, y: prep.y, tabId: target.id });
           }
           await sleep(350);
-          const obs = await hoverCall('observe', c.index);
+          const obs = await hoverCall('observe', c.index, target.id);
           if (obs && obs.revealed) {
-            await send({ type: 'hoverProbe', action: 'escape' });
+            await send({ type: 'hoverProbe', action: 'escape', tabId: target.id });
             await sleep(250);
-            const verdict = await hoverCall('verdict', c.index);
+            const verdict = await hoverCall('verdict', c.index, target.id);
             if (verdict && verdict.finding) findings.push(verdict.finding);
           }
-          await hoverCall('finish', c.index);
+          await hoverCall('finish', c.index, target.id);
           if (prep.kind === 'hover') {
-            await send({ type: 'hoverProbe', action: 'move', x: 0, y: 0 });
+            await send({ type: 'hoverProbe', action: 'move', x: 0, y: 0, tabId: target.id });
             await sleep(120);
           }
         }
       }
     }
-    const stored = await storeToolFindings('hover-content', findings);
+    const stored = await storeToolFindings('hover-content', findings, { target });
     return { tool: 'hover-content', count: stored.findings.length };
   } finally {
-    if (probing) await send({ type: 'hoverProbe', action: 'end' }).catch(() => {});
+    if (probing) await send({ type: 'hoverProbe', action: 'end', tabId: target.id }).catch(() => {});
   }
 }
 
@@ -874,9 +901,9 @@ async function execHover(entry) {
 // tab-level "audible" flag also catches sound the frames can't see (Web Audio,
 // cross-origin iframes); it is added as a page-level finding only when no
 // frame found an unmuted media element playing.
-async function execAudio(entry) {
-  await inject([...LIBS, ...entry.files], true);
-  const results = await callChecker('audio', null, true);
+async function execAudio(entry, target) {
+  await inject([...LIBS, ...entry.files], true, target.id);
+  const results = await callChecker('audio', null, true, target.id);
   const findings = [];
   let playing = 0;
   let hooked = false;
@@ -887,7 +914,7 @@ async function execAudio(entry) {
     if (r.frameId === 0) hooked = !!r.result.hooked;
   }
   noteFailedFrames(entry, results, findings);
-  const live = await chrome.tabs.get(tab.id);
+  const live = await chrome.tabs.get(target.id);
   if (live.audible && !playing) {
     const note =
       'Chrome reports that this tab is playing sound, but no unmuted media element in the page is playing. ' +
@@ -895,7 +922,7 @@ async function execAudio(entry) {
       'and if so check for a control within the first three elements (WCAG 1.4.2 / Trusted Tester 2.A).';
     addPageNote(findings, 'audio', '1.4.2', note);
   }
-  const stored = await storeToolFindings('audio', findings);
+  const stored = await storeToolFindings('audio', findings, { target });
   return { tool: 'audio', count: stored.findings.length, hooked };
 }
 
@@ -903,11 +930,11 @@ async function execAudio(entry) {
 // over CDP first (content scripts cannot see them), then the checker runs in
 // every frame with them. Without the listeners the scan still runs on its
 // static signals, and one '(page)' note says what was not covered.
-async function execKeyboardAccess(entry) {
-  const res = await send({ type: 'clickListeners' }).catch((e) => ({ ok: false, error: e.message }));
-  await inject([...LIBS, ...entry.files], true);
+async function execKeyboardAccess(entry, target) {
+  const res = await send({ type: 'clickListeners', tabId: target.id }).catch((e) => ({ ok: false, error: e.message }));
+  await inject([...LIBS, ...entry.files], true, target.id);
   const arg = { listenerPaths: res && res.ok ? res.paths : null };
-  const results = await callChecker('keyboardAccess', arg, true);
+  const results = await callChecker('keyboardAccess', arg, true, target.id);
   const all = results.flatMap((r) => (Array.isArray(r.result) ? r.result : []));
   // Each frame that hits the cap returns its own '(page)' note. Merge them
   // (and the listener note below) into one, so the diff fingerprint
@@ -928,7 +955,7 @@ async function execKeyboardAccess(entry) {
     note = 'The page has more elements with click listeners than the scan reads; some were not checked by their listeners.';
   }
   if (note) addPageNote(findings, 'keyboard-access', '2.1.1', note);
-  const stored = await storeToolFindings('keyboard-access', findings);
+  const stored = await storeToolFindings('keyboard-access', findings, { target });
   return { tool: 'keyboard-access', count: stored.findings.length };
 }
 
@@ -960,23 +987,23 @@ async function initAutoUpdateSeconds() {
 // reset does not clear it), so a second run cannot share the countdown.
 // entry.resume: pick up a watch that an earlier popup started (see
 // resumeAutoUpdate) instead of starting one.
-async function execAutoUpdate(entry) {
+async function execAutoUpdate(entry, target) {
   autoUpdateRunning = true;
   setBusy($('run-auto-update'), true);
   try {
-    return await watchAndCollect(entry);
+    return await watchAndCollect(entry, target);
   } finally {
     autoUpdateRunning = false;
     setBusy($('run-auto-update'), false);
   }
 }
 
-async function watchAndCollect(entry) {
-  const watchedTabId = tab.id;
-  await inject([...LIBS, ...entry.files]);
+async function watchAndCollect(entry, target) {
+  const watchedTabId = target.id;
+  await inject([...LIBS, ...entry.files], false, target.id);
   let endAt;
   if (entry.resume) {
-    const [st] = await callChecker('autoUpdate', { action: 'status' });
+    const [st] = await callChecker('autoUpdate', { action: 'status' }, false, target.id);
     const status = st.result || {};
     if (!status.active && !status.finished) return { tool: 'auto-update', count: 0, note: 'no earlier watch to collect' };
     endAt = Date.now() + (status.remainingMs || 0);
@@ -987,7 +1014,7 @@ async function watchAndCollect(entry) {
     );
   } else {
     const seconds = parseWatchSeconds($('auto-update-seconds').value);
-    const [start] = await callChecker('autoUpdate', { action: 'start', seconds });
+    const [start] = await callChecker('autoUpdate', { action: 'start', seconds }, false, target.id);
     if (start.result && start.result.busy) {
       throw new Error('Auto-update is already watching this page (from the popup or the side panel). Wait for it to finish.');
     }
@@ -1006,13 +1033,13 @@ async function watchAndCollect(entry) {
   if (tab.id !== watchedTabId) throw new Error('The tab changed during the auto-update watch. Run it again.');
   // Inject again: if the page navigated, the new document has no checker,
   // and collect must answer "missing" rather than fail on an undefined.
-  await inject([...LIBS, ...entry.files]);
-  const [res] = await callChecker('autoUpdate', { action: 'collect' });
+  await inject([...LIBS, ...entry.files], false, target.id);
+  const [res] = await callChecker('autoUpdate', { action: 'collect' }, false, target.id);
   if (!res.result || res.result.missing) {
     throw new Error('The page navigated or reloaded during the auto-update watch, so nothing was reported. Run it again.');
   }
   const { findings, watchedMs } = res.result;
-  const stored = await storeToolFindings('auto-update', findings);
+  const stored = await storeToolFindings('auto-update', findings, { target });
   return { tool: 'auto-update', count: stored.findings.length, note: `watched ${Math.round(watchedMs / 1000)} seconds` };
 }
 
@@ -1026,25 +1053,29 @@ async function watchAndCollect(entry) {
 // only scan (the page redraws an overlay that is already on). focus: the
 // radio button to keep focused (see renderTables). The last list is kept in
 // chrome.storage.session `tables:${tabId}` for the next popup.
-const tablesKey = () => `tables:${tab.id}`;
-const tableClassKey = () => `tableClass:${normUrl(tab.url)}`;
+const tablesKey = (t = tab) => `tables:${t.id}`;
+const tableClassKey = (t = tab) => `tableClass:${normUrl(t.url)}`;
 const TABLES_ENTRY = () => CHECKERS.find((c) => c.id === 'tables');
 // The stamp of the list this page stored last. The side panel re-renders a
 // list that the popup stored, but not its own (that would drop focus from
 // the radio button just changed).
 let ownTablesStamp = null;
 
-async function execTables(entry, { draw = true, focus = null } = {}) {
-  const ax = await send({ type: 'tableAX' }).catch((e) => ({ ok: false, error: e.message }));
-  const overrides = (await chrome.storage.local.get(tableClassKey()))[tableClassKey()] || {};
-  await inject([...LIBS, ...entry.files], true);
+// The `target` default is taken when the call starts. A caller that awaits
+// anything first must pass its own target, or a side panel switch during
+// that await sends this run to the new tab (same for execCssPosition).
+async function execTables(entry, { draw = true, focus = null, target = takeTarget() } = {}) {
+  const ax = await send({ type: 'tableAX', tabId: target.id }).catch((e) => ({ ok: false, error: e.message }));
+  const classKey = tableClassKey(target);
+  const overrides = (await chrome.storage.local.get(classKey))[classKey] || {};
+  await inject([...LIBS, ...entry.files], true, target.id);
   const arg = {
     action: draw ? 'show' : 'scan',
     axTables: ax && ax.ok ? ax.tables : null,
     axError: ax && ax.ok ? null : (ax && ax.error) || 'no response',
     overrides,
   };
-  const results = await callChecker('tables', arg, true);
+  const results = await callChecker('tables', arg, true, target.id);
   const tables = [];
   const findings = [];
   let failed = 0;
@@ -1072,10 +1103,10 @@ async function execTables(entry, { draw = true, focus = null } = {}) {
   }
   if (note && tables.length) addPageNote(findings, 'tables', '1.3.1', note);
   ownTablesStamp = `${Date.now()}-${Math.random()}`;
-  await chrome.storage.session.set({ [tablesKey()]: { url: tab.url, tables, stamp: ownTablesStamp } });
-  renderTables(tables, focus);
-  const stored = await storeToolFindings('tables', findings);
-  if (draw) $('toggle-tables-overlay').textContent = 'Hide overlay';
+  await chrome.storage.session.set({ [tablesKey(target)]: { url: target.url, tables, stamp: ownTablesStamp } });
+  if (showsTarget(target)) renderTables(tables, focus);
+  const stored = await storeToolFindings('tables', findings, { target });
+  if (draw) setLabel(target, $('toggle-tables-overlay'), 'Hide overlay');
   return { tool: 'tables', count: stored.findings.length, note: `${tables.length} table${tables.length === 1 ? '' : 's'}`, tables };
 }
 
@@ -1277,13 +1308,14 @@ async function renderStoredTables(focus = null) {
 // Save the tester's Data / Layout choice ('auto' removes it), then check
 // again so the findings and the overlay use it.
 async function setTableClass(key, value) {
-  const k = tableClassKey();
+  const target = takeTarget();
+  const k = tableClassKey(target);
   const all = (await chrome.storage.local.get(k))[k] || {};
   if (value === 'auto') delete all[key];
   else all[key] = value;
   if (Object.keys(all).length) await chrome.storage.local.set({ [k]: all });
   else await chrome.storage.local.remove(k);
-  const { count } = await execTables(TABLES_ENTRY(), { draw: false, focus: { key, value } });
+  const { count } = await execTables(TABLES_ENTRY(), { draw: false, focus: { key, value }, target });
   announce(`tables: saved. ${count} findings.`);
 }
 
@@ -1302,9 +1334,9 @@ async function refreshTablesButton(markers = pageMarkers()) {
 // data-a11y-css-position, not removed by Clear overlays); a batch run only
 // scans, and redraws an overlay that is on. Linearize is page-side state
 // (marker data-a11y-linearize); every frame runs it.
-async function execCssPosition(entry, { draw = true } = {}) {
-  await inject([...LIBS, ...entry.files], true);
-  const results = await callChecker('cssPosition', { action: draw ? 'show' : 'scan' }, true);
+async function execCssPosition(entry, { draw = true, target = takeTarget() } = {}) {
+  await inject([...LIBS, ...entry.files], true, target.id);
+  const results = await callChecker('cssPosition', { action: draw ? 'show' : 'scan' }, true, target.id);
   let moved = 0;
   let changed = 0;
   let failed = 0;
@@ -1324,8 +1356,8 @@ async function execCssPosition(entry, { draw = true } = {}) {
     addPageNote(findings, 'css-position', '1.3.2',
       `The CSS positioning check failed in ${failed} frame${failed === 1 ? '' : 's'}, so content positioned with CSS there was not checked. Check the reading order in those frames by hand (WCAG 1.3.2, TT 15.B).`);
   }
-  const stored = await storeToolFindings('css-position', findings);
-  if (draw) $('toggle-css-position-overlay').textContent = 'Hide overlay';
+  const stored = await storeToolFindings('css-position', findings, { target });
+  if (draw) setLabel(target, $('toggle-css-position-overlay'), 'Hide overlay');
   return { tool: 'css-position', count: stored.findings.length, note: `${moved} moved, ${changed} out of reading order` };
 }
 
@@ -1345,7 +1377,7 @@ let contrastFocusParked = false;
 document.addEventListener('focusin', () => {
   contrastFocusParked = false;
 });
-const contrastKey = () => `contrast:${tab.id}`;
+const contrastKey = (t = tab) => `contrast:${t.id}`;
 let ownContrastStamp = null;
 // `contrast:` keys this page removed itself (after a failed table write); the
 // side panel's storage listener skips that one change.
@@ -1378,11 +1410,11 @@ async function initContrastChecks() {
   });
 }
 
-async function execContrast(entry) {
+// target: the tab the run started on (see takeTarget).
+async function execContrast(entry, target) {
   // The side panel can switch tabs while the checker runs. Results from one
   // tab must never be stored under another, so a run whose tab changed stops
   // (as Reload and record does).
-  const target = { id: tab.id, url: tab.url };
   const checks = await contrastChecks();
   if (!checks.aa && !checks.aaa && !checks.apca) {
     throw new Error('Turn on at least one contrast check (WCAG AA, WCAG AAA or APCA).');
@@ -1608,15 +1640,18 @@ async function refreshCssPositionButtons(markers = pageMarkers()) {
   }
 }
 
+// opts.target: the batch's tab; a single run takes the shown tab here, before
+// any await.
 function execEntry(entry, opts = {}) {
-  if (entry.kind === 'hover') return execHover(entry);
-  if (entry.kind === 'audio') return execAudio(entry);
-  if (entry.kind === 'keyboard') return execKeyboardAccess(entry);
-  if (entry.kind === 'auto-update') return execAutoUpdate(entry);
-  if (entry.kind === 'tables') return execTables(entry, { draw: !opts.batch });
-  if (entry.kind === 'css-position') return execCssPosition(entry, { draw: !opts.batch });
-  if (entry.kind === 'contrast') return execContrast(entry);
-  return execChecker(entry);
+  const target = opts.target || takeTarget();
+  if (entry.kind === 'hover') return execHover(entry, target);
+  if (entry.kind === 'audio') return execAudio(entry, target);
+  if (entry.kind === 'keyboard') return execKeyboardAccess(entry, target);
+  if (entry.kind === 'auto-update') return execAutoUpdate(entry, target);
+  if (entry.kind === 'tables') return execTables(entry, { draw: !opts.batch, target });
+  if (entry.kind === 'css-position') return execCssPosition(entry, { draw: !opts.batch, target });
+  if (entry.kind === 'contrast') return execContrast(entry, target);
+  return execChecker(entry, target);
 }
 
 async function runFromButton(button, entry) {
@@ -1660,14 +1695,25 @@ async function initBatchSelection() {
 // {at, ran, total, errors: [{id, tool, wcag, error, skipped}]}. The headless
 // runner (tools/headless-run) waits for it, and turns each error into a
 // '(page)' review: a checker that did not run must not read as 0 findings.
-const batchKey = () => `batch:${tab.id}`;
+const batchKey = (t = tab) => `batch:${t.id}`;
+
+// The emulation state of a run's tab: the one shown (kept fresh by
+// renderState), else asked of the SW (the side panel switched tabs).
+async function stateOf(target) {
+  if (showsTarget(target)) return lastState;
+  const res = await send({ type: 'getState', tabId: target.id }).catch(() => null);
+  return res && res.ok ? res.state : null;
+}
 
 async function runBatch() {
   const btn = $('run-selected');
   if (isBusy(btn)) return;
   setBusy(btn, true);
   banner('');
-  const key = batchKey(); // the side panel can switch tabs during the run
+  // One tab for the whole batch: the side panel can switch `tab` during the
+  // run, and every step, the stores and the outcome stay on this one.
+  const target = takeTarget();
+  const key = batchKey(target);
   const selected = new Set(
     [...document.querySelectorAll('.batch-select')]
       .filter((b) => b.checked && !b.disabled)
@@ -1691,15 +1737,15 @@ async function runBatch() {
   let i = 0;
   for (const entry of queue) {
     $('batch-progress').textContent = `${++i}/${queue.length}: ${entry.tool}…`;
-    if (entry.gate && !entry.gate()) {
+    if (entry.gate && !entry.gate(await stateOf(target))) {
       fail(entry, entry.gateHint || 'not available', true);
       continue;
     }
     try {
-      const { count } = await execEntry(entry, { batch: true });
+      const { count } = await execEntry(entry, { batch: true, target });
       total += count;
       ran++;
-      if (entry.batchCleanup) await entry.batchCleanup();
+      if (entry.batchCleanup) await entry.batchCleanup(target);
     } catch (e) {
       fail(entry, e && e.message ? e.message : String(e));
     }
@@ -1749,11 +1795,12 @@ async function refreshFocusLocatorButton(markers = pageMarkers()) {
 // while no popup or panel was open is picked up here.
 async function refreshErrorCaptureButton() {
   try {
-    await inject([OPS]);
-    const [res] = await pageCall('__a11yOps', 'errorCaptureState');
+    const target = takeTarget();
+    await inject([OPS], false, target.id);
+    const [res] = await pageCall('__a11yOps', 'errorCaptureState', [], false, target.id);
     const state = res.result;
-    $('toggle-error-capture').textContent = state && state.active ? 'Stop capture' : 'Start capture';
-    if (state && state.captures) await storeToolFindings('error-capture', state.findings, { final: false });
+    setLabel(target, $('toggle-error-capture'), state && state.active ? 'Stop capture' : 'Start capture');
+    if (state && state.captures) await storeToolFindings('error-capture', state.findings, { final: false, target });
   } catch {
     // leave default label
   }
@@ -1823,20 +1870,20 @@ function wireCheckers() {
   $('record-audio').addEventListener('click', async (e) => {
     const btn = e.currentTarget;
     if (isBusy(btn)) return;
-    const recordedTabId = tab.id;
+    const target = takeTarget();
     recordingAudio = true;
     setBusy(btn, true);
     banner('');
     try {
       announce('audio: reloading the page with recording hooks…');
-      const res = await send({ type: 'recordAudio' });
+      const res = await send({ type: 'recordAudio', tabId: target.id });
       if (!res || !res.ok) {
         banner(res && res.error ? res.error : 'Could not reload the page with recording hooks.');
         return;
       }
       await sleep(RECORD_SETTLE_MS);
-      if (tab.id !== recordedTabId) throw new Error('The tab changed during Reload and record. Run it again.');
-      const { count, hooked } = await execAudio(CHECKERS.find((c) => c.id === 'audio'));
+      if (tab.id !== target.id) throw new Error('The tab changed during Reload and record. Run it again.');
+      const { count, hooked } = await execAudio(CHECKERS.find((c) => c.id === 'audio'), target);
       announce(`audio: ${count} findings after a recorded reload`);
       const problems = [];
       if (!hooked) problems.push('The recorder did not run on this page, so these are static results only (script-started audio is not covered). Try Reload and record again.');
@@ -1872,14 +1919,15 @@ function wireCheckers() {
     setBusy(btn, true);
     banner('');
     try {
-      const markers = await pageMarkers();
+      const target = takeTarget();
+      const markers = await pageMarkers(target.id);
       if (markers.tables) {
-        await inject([...LIBS, ...TABLE_FILES], true);
-        await callChecker('tables', { action: 'hide' }, true);
-        btn.textContent = 'Show overlay';
+        await inject([...LIBS, ...TABLE_FILES], true, target.id);
+        await callChecker('tables', { action: 'hide' }, true, target.id);
+        setLabel(target, btn, 'Show overlay');
         announce('tables: overlay off.');
       } else {
-        const { count, note } = await execTables(TABLES_ENTRY());
+        const { count, note } = await execTables(TABLES_ENTRY(), { target });
         announce(`tables: ${count} findings (${note}); overlay on.`);
       }
     } catch (err) {
@@ -1897,15 +1945,16 @@ function wireCheckers() {
     setBusy(btn, true);
     banner('');
     try {
-      const markers = await pageMarkers();
+      const target = takeTarget();
+      const markers = await pageMarkers(target.id);
       if (markers.cssPosition) {
-        await inject([...LIBS, ...CSS_POSITION_FILES], true);
-        await callChecker('cssPosition', { action: 'hide' }, true);
-        btn.textContent = 'Show overlay';
-        $('toggle-css-linearize').textContent = 'Linearize';
+        await inject([...LIBS, ...CSS_POSITION_FILES], true, target.id);
+        await callChecker('cssPosition', { action: 'hide' }, true, target.id);
+        setLabel(target, btn, 'Show overlay');
+        setLabel(target, $('toggle-css-linearize'), 'Linearize');
         announce('css-position: overlay off.');
       } else {
-        const { count, note } = await execCssPosition(CHECKERS.find((c) => c.id === 'css-position'));
+        const { count, note } = await execCssPosition(CHECKERS.find((c) => c.id === 'css-position'), { target });
         announce(`css-position: ${count} findings (${note}); overlay on.`);
       }
     } catch (err) {
@@ -1923,12 +1972,13 @@ function wireCheckers() {
     setBusy(btn, true);
     banner('');
     try {
-      const markers = await pageMarkers();
+      const target = takeTarget();
+      const markers = await pageMarkers(target.id);
       const on = !markers.linearize;
-      if (on && !markers.cssPosition) await execCssPosition(CHECKERS.find((c) => c.id === 'css-position'));
-      else await inject([...LIBS, ...CSS_POSITION_FILES], true);
-      await callChecker('cssPosition', { action: 'linearize', on }, true);
-      btn.textContent = on ? 'Undo linearize' : 'Linearize';
+      if (on && !markers.cssPosition) await execCssPosition(CHECKERS.find((c) => c.id === 'css-position'), { target });
+      else await inject([...LIBS, ...CSS_POSITION_FILES], true, target.id);
+      await callChecker('cssPosition', { action: 'linearize', on }, true, target.id);
+      setLabel(target, btn, on ? 'Undo linearize' : 'Linearize');
       announce(on ? 'css-position: page linearized. Moved content now shows in reading order.' : 'css-position: linearize off.');
     } catch (err) {
       checkerError(err);
@@ -1957,10 +2007,11 @@ function wireCheckers() {
     if (isBusy(e.target)) return;
     setBusy(e.target, true);
     try {
-      await inject([...LIBS, 'checkers/text-spacing.js'], true);
-      const applied = (await callChecker('textSpacing', 'status'))[0].result.applied;
-      await callChecker('textSpacing', applied ? 'remove' : 'apply', true);
-      e.target.textContent = applied ? 'Apply overrides' : 'Remove overrides';
+      const target = takeTarget();
+      await inject([...LIBS, 'checkers/text-spacing.js'], true, target.id);
+      const applied = (await callChecker('textSpacing', 'status', false, target.id))[0].result.applied;
+      await callChecker('textSpacing', applied ? 'remove' : 'apply', true, target.id);
+      setLabel(target, e.target, applied ? 'Apply overrides' : 'Remove overrides');
     } catch (err) {
       checkerError(err);
     } finally {
@@ -1972,15 +2023,16 @@ function wireCheckers() {
     if (isBusy(e.target)) return;
     setBusy(e.target, true);
     try {
-      await inject([...LIBS, 'checkers/lib/accname.js', 'checkers/accname-inspector.js']);
+      const target = takeTarget();
+      await inject([...LIBS, 'checkers/lib/accname.js', 'checkers/accname-inspector.js'], false, target.id);
       const starting = e.target.textContent.startsWith('Start');
-      const [res] = await callChecker('accnameInspector', starting ? 'start' : 'stop');
+      const [res] = await callChecker('accnameInspector', starting ? 'start' : 'stop', false, target.id);
       if (starting) {
-        const { findings } = await storeToolFindings('accname', res.result.findings);
+        const { findings } = await storeToolFindings('accname', res.result.findings, { target });
         announce(`accname: ${findings.length} findings; inspector active — hover the page, Escape to exit`);
-        e.target.textContent = 'Stop inspector';
+        setLabel(target, e.target, 'Stop inspector');
       } else {
-        e.target.textContent = 'Start inspector';
+        setLabel(target, e.target, 'Start inspector');
       }
     } catch (err) {
       checkerError(err);
@@ -1994,13 +2046,14 @@ function wireCheckers() {
     if (isBusy(e.target)) return;
     setBusy(e.target, true);
     try {
-      await inject(LOCATOR_FILES);
+      const target = takeTarget();
+      await inject(LOCATOR_FILES, false, target.id);
       // Ask the page, not the button label: the popup and the side panel can
       // both be open, and the other one may have started or stopped it.
-      const [status] = await callChecker('focusLocator', 'status');
+      const [status] = await callChecker('focusLocator', 'status', false, target.id);
       const starting = !status?.result?.active;
-      await callChecker('focusLocator', starting ? 'start' : 'stop');
-      e.target.textContent = starting ? 'Stop locator' : 'Start locator';
+      await callChecker('focusLocator', starting ? 'start' : 'stop', false, target.id);
+      setLabel(target, e.target, starting ? 'Stop locator' : 'Start locator');
       announce(
         starting
           ? 'focus locator: on. Click the page, then press Tab; the outline follows focus.'
@@ -2020,23 +2073,24 @@ function wireCheckers() {
     if (isBusy(e.target)) return;
     setBusy(e.target, true);
     try {
-      await inject(ERROR_FILES);
+      const target = takeTarget();
+      await inject(ERROR_FILES, false, target.id);
       // Ask the page, not the button label (the popup and the side panel can
       // both be open).
-      const [status] = await callChecker('errorCapture', 'status');
+      const [status] = await callChecker('errorCapture', 'status', false, target.id);
       const starting = !status?.result?.active;
       if (starting) {
-        const [res] = await callChecker('errorCapture', 'start');
-        e.target.textContent = 'Stop capture';
+        const [res] = await callChecker('errorCapture', 'start', false, target.id);
+        setLabel(target, e.target, 'Stop capture');
         announce(
           `error capture: on, ${res.result.fields} fields recorded. Type bad data and submit the form yourself; ` +
             'the capture records what the page shows.'
         );
       } else {
-        const [res] = await callChecker('errorCapture', 'collect');
-        if (status.result.captures) await storeToolFindings('error-capture', res.result); // final
-        await callChecker('errorCapture', 'stop');
-        e.target.textContent = 'Start capture';
+        const [res] = await callChecker('errorCapture', 'collect', false, target.id);
+        if (status.result.captures) await storeToolFindings('error-capture', res.result, { target }); // final
+        await callChecker('errorCapture', 'stop', false, target.id);
+        setLabel(target, e.target, 'Start capture');
         announce('error capture: off.');
       }
     } catch (err) {
@@ -2052,27 +2106,28 @@ function wireCheckers() {
     if (isBusy(e.target)) return;
     setBusy(e.target, true);
     try {
-      await inject(WATCH_FILES);
-      const [status] = await callChecker('inputWatcher', 'status');
+      const target = takeTarget();
+      await inject(WATCH_FILES, false, target.id);
+      const [status] = await callChecker('inputWatcher', 'status', false, target.id);
       const starting = !status?.result?.active;
       if (starting) {
-        const res = await send({ type: 'inputWatch', action: 'start' });
+        const res = await send({ type: 'inputWatch', action: 'start', tabId: target.id });
         if (!res || !res.ok) throw new Error((res && res.error) || 'The service worker did not start the watcher.');
-        await callChecker('inputWatcher', 'start');
-        e.target.textContent = 'Stop watcher';
+        await callChecker('inputWatcher', 'start', false, target.id);
+        setLabel(target, e.target, 'Stop watcher');
         const logged = res.state.events.length;
         announce(
           `input watcher: on${logged ? `, continuing a log of ${logged} change${logged === 1 ? '' : 's'}` : ''}. ` +
             'Change the fields yourself and tab away; each effect a change causes is logged.'
         );
-        await syncWatchFindings();
+        await syncWatchFindings(undefined, { target });
       } else {
         // The page's open window (a change less than 1 s ago) goes to the SW
         // with the stop message, so it is in the final log.
-        const [res] = await callChecker('inputWatcher', 'stop');
-        const sw = await send({ type: 'inputWatch', action: 'stop', events: (res.result && res.result.events) || [] });
-        await syncWatchFindings(sw && sw.ok ? sw.state : undefined, { final: true });
-        e.target.textContent = 'Start watcher';
+        const [res] = await callChecker('inputWatcher', 'stop', false, target.id);
+        const sw = await send({ type: 'inputWatch', action: 'stop', events: (res.result && res.result.events) || [], tabId: target.id });
+        await syncWatchFindings(sw && sw.ok ? sw.state : undefined, { final: true, target });
+        setLabel(target, e.target, 'Start watcher');
         announce('input watcher: off. Its findings stay in the report.');
       }
     } catch (err) {
@@ -2086,18 +2141,19 @@ function wireCheckers() {
     if (isBusy(e.target)) return;
     setBusy(e.target, true);
     try {
-      await inject(LIVE_FILES);
+      const target = takeTarget();
+      await inject(LIVE_FILES, false, target.id);
       const starting = e.target.textContent.startsWith('Start');
-      const [res] = await callChecker('liveRegions', starting ? 'start' : 'stop');
+      const [res] = await callChecker('liveRegions', starting ? 'start' : 'stop', false, target.id);
       if (starting) {
-        const { findings } = await storeToolFindings('live-regions', res.result.findings);
+        const { findings } = await storeToolFindings('live-regions', res.result.findings, { target });
         announce(
           `live-regions: monitoring ${findings.length} region${findings.length === 1 ? '' : 's'} — ` +
             'interact with the page; the on-page log panels update live'
         );
-        e.target.textContent = 'Stop monitor';
+        setLabel(target, e.target, 'Stop monitor');
       } else {
-        e.target.textContent = 'Start monitor';
+        setLabel(target, e.target, 'Start monitor');
         announce('live-regions: monitor stopped; its log has been discarded.');
       }
     } catch (err) {
@@ -2109,23 +2165,24 @@ function wireCheckers() {
 
   $('export-live-log').addEventListener('click', async () => {
     try {
-      await inject(LIVE_FILES);
-      const [res] = await callChecker('liveRegions', 'export');
+      const target = takeTarget();
+      await inject(LIVE_FILES, false, target.id);
+      const [res] = await callChecker('liveRegions', 'export', false, target.id);
       const rows = res.result || [];
       if (!rows.length) {
         banner('No announcements logged yet — start the monitor and trigger page updates first. (Stopping the monitor discards its log.)');
         return;
       }
-      for (const r of rows) r.url = tab.url;
+      for (const r of rows) r.url = target.url;
       let host = 'page';
       try {
-        host = new URL(tab.url).hostname || 'page';
+        host = new URL(target.url).hostname || 'page';
       } catch {
         // keep default
       }
       const stamp = new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-');
       downloadTable(LIVE_LOG_COLUMNS, rows, `a11y-live-log-${host}-${stamp}.csv`, {
-        url: tab.url,
+        url: target.url,
         exported: new Date().toISOString(),
       });
     } catch (e) {
@@ -2135,8 +2192,9 @@ function wireCheckers() {
 
   $('clear-overlays').addEventListener('click', async () => {
     try {
-      await inject([OVERLAY, OPS], true);
-      await pageCall('__a11yOps', 'clearOverlays', [], true);
+      const target = takeTarget();
+      await inject([OVERLAY, OPS], true, target.id);
+      await pageCall('__a11yOps', 'clearOverlays', [], true, target.id);
     } catch (e) {
       checkerError(e);
     }
@@ -2154,44 +2212,46 @@ function wireCheckers() {
     setBusy(e.target, true);
     banner('');
     try {
+      const target = takeTarget();
+      const id = target.id;
       // The SW log first: it needs no page access, so a failed injection
       // below cannot leave it behind.
-      await send({ type: 'inputWatch', action: 'stop' });
-      await inject([OVERLAY, OPS], true);
-      await pageCall('__a11yOps', 'clearOverlays', [], true);
-      await inject([...LIBS, 'checkers/text-spacing.js'], true);
-      await callChecker('textSpacing', 'remove', true);
-      $('toggle-text-spacing').textContent = 'Apply overrides';
-      await inject([...LIBS, 'checkers/lib/accname.js', 'checkers/accname-inspector.js']);
-      await callChecker('accnameInspector', 'stop');
-      $('toggle-accname').textContent = 'Start inspector';
-      await inject(LIVE_FILES);
-      await callChecker('liveRegions', 'stop');
-      $('toggle-live-regions').textContent = 'Start monitor';
-      await inject(LOCATOR_FILES);
-      await callChecker('focusLocator', 'stop');
-      $('toggle-focus-locator').textContent = 'Start locator';
-      await inject([...LIBS, ...TABLE_FILES], true);
-      await callChecker('tables', { action: 'hide' }, true);
-      $('toggle-tables-overlay').textContent = 'Show overlay';
-      await inject([...LIBS, ...CSS_POSITION_FILES], true);
-      await callChecker('cssPosition', { action: 'hide' }, true);
-      $('toggle-css-position-overlay').textContent = 'Show overlay';
-      $('toggle-css-linearize').textContent = 'Linearize';
+      await send({ type: 'inputWatch', action: 'stop', tabId: id });
+      await inject([OVERLAY, OPS], true, id);
+      await pageCall('__a11yOps', 'clearOverlays', [], true, id);
+      await inject([...LIBS, 'checkers/text-spacing.js'], true, id);
+      await callChecker('textSpacing', 'remove', true, id);
+      setLabel(target, $('toggle-text-spacing'), 'Apply overrides');
+      await inject([...LIBS, 'checkers/lib/accname.js', 'checkers/accname-inspector.js'], false, id);
+      await callChecker('accnameInspector', 'stop', false, id);
+      setLabel(target, $('toggle-accname'), 'Start inspector');
+      await inject(LIVE_FILES, false, id);
+      await callChecker('liveRegions', 'stop', false, id);
+      setLabel(target, $('toggle-live-regions'), 'Start monitor');
+      await inject(LOCATOR_FILES, false, id);
+      await callChecker('focusLocator', 'stop', false, id);
+      setLabel(target, $('toggle-focus-locator'), 'Start locator');
+      await inject([...LIBS, ...TABLE_FILES], true, id);
+      await callChecker('tables', { action: 'hide' }, true, id);
+      setLabel(target, $('toggle-tables-overlay'), 'Show overlay');
+      await inject([...LIBS, ...CSS_POSITION_FILES], true, id);
+      await callChecker('cssPosition', { action: 'hide' }, true, id);
+      setLabel(target, $('toggle-css-position-overlay'), 'Show overlay');
+      setLabel(target, $('toggle-css-linearize'), 'Linearize');
       // Error capture and the Input watcher: inject only when the page says
       // one is running.
-      const running = await pageMarkers();
+      const running = await pageMarkers(id);
       if (running.errorCapture) {
-        await inject(ERROR_FILES);
-        await callChecker('errorCapture', 'stop');
+        await inject(ERROR_FILES, false, id);
+        await callChecker('errorCapture', 'stop', false, id);
       }
-      $('toggle-error-capture').textContent = 'Start capture';
+      setLabel(target, $('toggle-error-capture'), 'Start capture');
       if (running.inputWatcher) {
-        await inject(WATCH_FILES);
-        await callChecker('inputWatcher', 'stop');
+        await inject(WATCH_FILES, false, id);
+        await callChecker('inputWatcher', 'stop', false, id);
       }
-      $('toggle-input-watcher').textContent = 'Start watcher';
-      await clearFindingsStore();
+      setLabel(target, $('toggle-input-watcher'), 'Start watcher');
+      await clearFindingsStore(target);
       announce('Cleared overlays, spacing overrides, inspectors, and findings for this tab.');
     } catch (err) {
       checkerError(err);
