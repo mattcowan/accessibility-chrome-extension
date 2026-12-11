@@ -486,7 +486,14 @@ bundler, no TypeScript**. Loaded unpacked from the repo root.
 - **Diff fingerprint** is `tool|wcag|selector` against `chrome.storage.local`
   key `history:${normUrl}:${tool}`. Changing selector generation changes fingerprints
   and silently resets everyone's diff history — think twice.
-- **Message protocol** (popup ↔ SW): `getState`, `setMediaFeature`,
+- **Message protocol** (popup ↔ SW; every route is refused unless the sender is an
+  extension page — `fromExtensionPage` in `handle` — except the Input watcher's page
+  reports `inputWatch {mark|unmark|event}`, which `handleInputWatch` checks itself.
+  The routes take `tabId` from the message, so a content script, which a compromised
+  page process can act as, must never reach them. For the same reason the SW sets
+  `chrome.storage.local` to `TRUSTED_CONTEXTS` at top level: no checker may use
+  `chrome.storage`; the popup passes what a checker needs as an argument. Security
+  audit 2026-12-10; E2E `[content script]`): `getState`, `setMediaFeature`,
   `setVisionDeficiency`, `setReflow {value: false|'320'|'320zoom'}` ('320zoom' adds
   `scale: 4` to the viewport override — same 320px layout, 400%-zoom rendering),
   `hoverProbe {action: start|move|escape|end}`, `recordAudio` (→ `{ok, loaded}` after

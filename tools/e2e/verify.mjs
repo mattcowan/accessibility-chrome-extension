@@ -1666,6 +1666,86 @@ async function silentSections() {
   await env.ctx.close();
 }
 
+// ====== content scripts cannot use the SW routes or chrome.storage.local ======
+// (security audit 2026-12-10). The checkers run as content scripts, and code
+// in a compromised page process can act as one, so every SW route that names
+// a tab is for extension pages, and the run history is closed to them.
+async function contentScriptSections() {
+  const env = await launch('no-user-gesture-required');
+  const { page, tabId } = await openFixture(env, 'tiny-targets.html', 500);
+  // Runs one operation in the page's isolated world, where the checkers run
+  // (no eval there: the extension's CSP applies).
+  const inContentScript = (op, arg = null) =>
+    env.popup.evaluate(
+      async ({ tabId, op, arg }) => {
+        const [r] = await chrome.scripting.executeScript({
+          target: { tabId },
+          func: (o, a) => {
+            const refused = (e) => ({ refused: String(e) });
+            if (o === 'send') return chrome.runtime.sendMessage(a).catch((e) => ({ threw: String(e) }));
+            if (o === 'read') return chrome.storage.local.get(null).then((v) => ({ keys: Object.keys(v) }), refused);
+            return chrome.storage.local.set(a).then(() => ({ wrote: true }), refused);
+          },
+          args: [op, arg],
+        });
+        return r.result;
+      },
+      { tabId, op, arg }
+    );
+  const sendFromPage = (msg) => inContentScript('send', { ...msg, tabId });
+  for (const msg of [
+    { type: 'getState' },
+    { type: 'setMediaFeature', feature: 'prefers-color-scheme', value: 'dark' },
+    { type: 'setVisionDeficiency', value: 'achromatopsia' },
+    { type: 'setReflow', value: '320' },
+    { type: 'hoverProbe', action: 'start' },
+    { type: 'clickListeners' },
+    { type: 'tableAX' },
+    { type: 'recordAudio' },
+    { type: 'inputWatch', action: 'start' },
+    { type: 'inputWatch', action: 'status' },
+    { type: 'exec', files: ['checkers/lib/ops.js'] },
+    { type: 'resetTab' },
+  ]) {
+    const res = await sendFromPage(msg);
+    check(`[content script] ${msg.type}${msg.action ? ` ${msg.action}` : ''} is refused`,
+      !!res && res.ok === false && /extension pages only/.test(res.error), JSON.stringify(res));
+  }
+  const state = await env.popup.evaluate(async (k) => (await chrome.storage.session.get(k))[k], `tab:${tabId}`);
+  check('[content script] the refused messages attached no debugger and set no emulation', !state || !state.attached, JSON.stringify(state));
+  check('[content script] the page did not reload', await page.evaluate(() => performance.getEntriesByType('navigation')[0].type !== 'reload'));
+
+  // chrome.storage.local (the run history) is closed to content scripts, for
+  // reading and for writing.
+  await env.popup.evaluate(() => chrome.storage.local.set({ 'history:e2e-probe': { findings: [] } }));
+  const read = await inContentScript('read');
+  check('[content script] cannot read chrome.storage.local', !!(read && read.refused) && !/history:e2e-probe/.test(JSON.stringify(read)), JSON.stringify(read));
+  const write = await inContentScript('write', { batchSelection: [] });
+  const sel = await env.popup.evaluate(async () => (await chrome.storage.local.get('batchSelection')).batchSelection);
+  check('[content script] cannot write chrome.storage.local', !!(write && write.refused) && sel === undefined, JSON.stringify({ write, sel }));
+  await env.popup.evaluate(() => chrome.storage.local.remove('history:e2e-probe'));
+
+  // The same routes from an extension page still work.
+  const own = await env.popup.evaluate((tabId) => chrome.runtime.sendMessage({ type: 'getState', tabId }), tabId);
+  check('[content script] the popup can still use getState', !!own && own.ok === true, JSON.stringify(own));
+
+  // The popup takes stateChanged only from the SW's broadcast: a content
+  // script's copy (false state, banner text) is ignored, the SW's is shown.
+  const bannerText = () => env.popup.evaluate(() => document.getElementById('banner').textContent);
+  await env.popup.evaluate(() => (document.getElementById('banner').textContent = ''));
+  await sendFromPage({ type: 'stateChanged', state: own.state, reason: 'FAKE-FROM-PAGE' });
+  await sleep(300);
+  check('[content script] the popup ignores a stateChanged from a content script', !/FAKE-FROM-PAGE/.test(await bannerText()), await bannerText());
+  const [sw] = env.ctx.serviceWorkers();
+  await sw.evaluate(({ tabId, state }) => chrome.runtime.sendMessage({ type: 'stateChanged', tabId, state, reason: 'REAL-FROM-SW' }).catch(() => {}),
+    { tabId, state: own.state });
+  await sleep(300);
+  check('[content script] the popup still shows a stateChanged from the SW', /REAL-FROM-SW/.test(await bannerText()), await bannerText());
+  await env.popup.evaluate(() => (document.getElementById('banner').textContent = ''));
+  await page.close();
+  await env.ctx.close();
+}
+
 // ============ #33: the headless runner (tools/headless-run/run.mjs) ============
 // It drives this same popup headless, so on a fixture its findings must be
 // the popup's own Run selected results. It runs as a child process against
@@ -1924,6 +2004,7 @@ async function audioSections() {
 
 try {
   if (RUN_SILENT) {
+    await contentScriptSections();
     await silentSections();
     await cliSections();
   }

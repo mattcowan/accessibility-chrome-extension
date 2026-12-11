@@ -18,6 +18,20 @@ try {
   // sidePanel unavailable on this Chrome build — popup-only operation.
 }
 
+// chrome.storage.local (run history with page snippets and URLs, the saved
+// table choices, settings) is open to content scripts by default, so code in
+// a compromised page process could read every audited site's history or
+// change the settings. No checker uses storage: the popup passes what a
+// checker needs as an argument. Extension pages and this worker only, then
+// (storage.session already has this level by default). Set on every SW wake;
+// the first injection always comes after a wake, since it goes through `exec`.
+try {
+  const p = chrome.storage.local.setAccessLevel?.({ accessLevel: 'TRUSTED_CONTEXTS' });
+  if (p && typeof p.catch === 'function') p.catch(() => {});
+} catch {
+  // setAccessLevel unavailable: the default level stays.
+}
+
 function broadcast(tabId, state, reason = null) {
   chrome.runtime.sendMessage({ type: 'stateChanged', tabId, state, reason }).catch(() => {});
 }
@@ -33,8 +47,24 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   return true;
 });
 
+// Extension pages only (popup, side panel, the E2E popup tab): a content
+// script's sender.url is its page's URL.
+function fromExtensionPage(sender) {
+  return !!sender && sender.id === chrome.runtime.id && (sender.url || '').startsWith(chrome.runtime.getURL(''));
+}
+
 async function handle(msg, sender) {
   const { type, tabId } = msg;
+  // Every route but the Input watcher's page reports is for extension pages.
+  // The checkers run as content scripts, which can send messages too, and
+  // these routes take the tab id from the message: without this check, code
+  // in a compromised page process could attach the debugger to any tab,
+  // reload it, or read its click listeners and table roles. handleInputWatch
+  // checks the sender of the page reports itself (top frame, its own tab).
+  const pageReport = type === 'inputWatch' && WATCH_PAGE_ACTIONS.has(msg.action);
+  if (!pageReport && !fromExtensionPage(sender)) {
+    return { ok: false, error: `${type} is for extension pages only` };
+  }
   switch (type) {
     case 'getState':
       return {
@@ -118,9 +148,9 @@ async function handle(msg, sender) {
 const EXEC_GLOBALS = new Set(['__a11yCheckers', '__a11yHover', '__a11yOps']);
 
 async function handleExec(msg, sender) {
-  // Extension pages only (popup, side panel, the E2E popup tab). A content
-  // script's sender.url is the page's URL.
-  if (!sender || sender.id !== chrome.runtime.id || !(sender.url || '').startsWith(chrome.runtime.getURL(''))) {
+  // handle() has already refused senders that are not extension pages; exec
+  // must never run without that check, so it is made here too.
+  if (!fromExtensionPage(sender)) {
     return { ok: false, error: 'exec is for extension pages only' };
   }
   await new Promise((r) => setTimeout(r, 0)); // leave the forwarded gesture behind
