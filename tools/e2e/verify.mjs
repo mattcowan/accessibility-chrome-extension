@@ -1749,6 +1749,90 @@ async function cliSections() {
   }
 }
 
+// What the tool stores and exports (security audit 2026-12-10): no field
+// value in a snippet, no formula at the start of an exported cell.
+async function securitySections() {
+  const env = await launch('no-user-gesture-required');
+  // The fixture's data-expect (Target size), then the snippets of that run.
+  const f = await assertPage(env, '[security]', 'security.html', { tool: 'target-size', buttonId: 'run-target-size', wcag: '2.5.8', waitMs: 500 });
+  const snippetOf = (sel) => (f.find((x) => x.selector === sel) || {}).snippet || '';
+  for (const [sel, secret, what] of [
+    ['#sec-email', 'jane.doe', 'a text field'],
+    ['#sec-password', 'hunter2', 'a password field'],
+    ['#sec-untyped', '555-0100', 'a field with no type attribute'],
+  ]) {
+    check(`[security] ${what}: the value is not in its snippet`,
+      /value="•••"/.test(snippetOf(sel)) && !JSON.stringify(f).includes(secret), snippetOf(sel));
+  }
+  check('[security] a submit button keeps its value (its label) in the snippet', /value="Send"/.test(snippetOf('#sec-submit')), snippetOf('#sec-submit'));
+  check('[security] a radio button keeps its value (its option) in the snippet', /value="premium"/.test(snippetOf('#sec-radio')), snippetOf('#sec-radio'));
+  const history = await env.popup.evaluate(async () => JSON.stringify(await chrome.storage.local.get(null)));
+  check('[security] the run history holds no field value', /sec-email/.test(history) && !/hunter2|jane\.doe|555-0100/.test(history), history.slice(0, 300));
+
+  // The live-region log export: a message that starts with "=" gets a
+  // leading apostrophe, so a spreadsheet shows it as text.
+  const { page, tabId } = await openFixture(env, 'security.html', 500);
+  await clickAndWait(env, 'toggle-live-regions', /^live-regions: monitoring/);
+  await page.click('#sec-announce');
+  await sleep(500);
+  const [download] = await Promise.all([env.popup.waitForEvent('download', { timeout: 15000 }), env.popup.click('#export-live-log')]);
+  const csvFile = path.join(os.tmpdir(), `a11y-live-${process.pid}.csv`);
+  await download.saveAs(csvFile);
+  const csv = fs.readFileSync(csvFile, 'utf8');
+  fs.rmSync(csvFile, { force: true });
+  check('[security] the live-region log export has the message', /HYPERLINK/.test(csv), csv.slice(0, 300));
+  check('[security] the exported message cell starts with an apostrophe, not =', /,"'=HYPERLINK/.test(csv) && !/(^|,)"?=/m.test(csv), csv.slice(0, 400));
+  await clickAndWait(env, 'toggle-live-regions', /^live-regions: monitor stopped/);
+
+  // CSS positioning names the control in a bar pinned to the bottom; a
+  // field's value must not be that name (the details go to history and CSV).
+  await clickAndWait(env, 'run-css-position', /^css-position: \d+ findings/);
+  const cp = await storedFindings(env, tabId, 'css-position');
+  const pinned = cp.find((x) => x.selector === '#sec-pinned');
+  check('[security] CSS positioning reports the pinned bar without the field\'s value',
+    !!pinned && pinned.severity === 'review' && !JSON.stringify(cp).includes('PINNED-SECRET'), JSON.stringify(pinned));
+  const notes = cp.find((x) => x.selector === '#sec-pinned-notes');
+  const editor = cp.find((x) => x.selector === '#sec-pinned-editor');
+  check('[security] CSS positioning names a pinned textarea and an editable element without their text',
+    !!notes && !!editor && !/PINNED-TEXTAREA|PINNED-EDITABLE/.test(JSON.stringify(cp)), JSON.stringify({ notes, editor }));
+
+  // snippet() on the cases the fixture does not report: an empty value stays
+  // as it is, a hidden token and an image input's value are masked, a button
+  // keeps its label.
+  const snips = await env.popup.evaluate(async (tabId) => {
+    await chrome.scripting.executeScript({ target: { tabId }, files: ['checkers/lib/selector.js', 'checkers/lib/findings.js'] });
+    const [r] = await chrome.scripting.executeScript({
+      target: { tabId },
+      func: () => {
+        const make = (html) => {
+          const t = document.createElement('template');
+          t.innerHTML = html;
+          return globalThis.__a11yFindings.snippet(t.content.firstElementChild);
+        };
+        return {
+          empty: make('<input id="e" value="">'),
+          hidden: make('<input type="hidden" name="csrf" value="tok-123">'),
+          image: make('<input type="image" src="x.png" value="img-456">'),
+          button: make('<input type="BUTTON" value="Go">'),
+        };
+      },
+    });
+    return r.result;
+  }, tabId);
+  check('[security] snippet(): an empty value stays, a hidden token and an image value are masked, a button keeps its label',
+    /value=""/.test(snips.empty) && /value="•••"/.test(snips.hidden) && !/tok-123/.test(snips.hidden) &&
+      /value="•••"/.test(snips.image) && /value="Go"/.test(snips.button), JSON.stringify(snips));
+  await page.close();
+  await env.ctx.close();
+
+  // The scanner's sibling writer treats the same cells the same way.
+  const { pathToFileURL } = await import('node:url');
+  const scannerCsv = await import(pathToFileURL(path.join(REPO, 'tools', 'keyboard-trap-scan', 'lib', 'csv.js')).href);
+  const out = scannerCsv.toCsv([{ tool: 't', wcag: '\tz', selector: '=1+1', snippet: '@x', details: '-2', url: '+y' }]);
+  check('[security] the scanner CSV puts an apostrophe before = + - @ and tab cells',
+    out.includes("\r\nt,'\tz,,'=1+1,'@x,'-2,'+y,,\r\n"), JSON.stringify(out));
+}
+
 // The audio checker (1.4.2 / TT 2.A) and Reload and record: real sound.
 // Run with --audio or --all.
 async function audioSections() {
@@ -1926,6 +2010,7 @@ try {
   if (RUN_SILENT) {
     await silentSections();
     await cliSections();
+    await securitySections();
   }
   if (RUN_AUDIO) await audioSections();
 } catch (e) {

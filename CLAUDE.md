@@ -354,7 +354,7 @@ bundler, no TypeScript**. Loaded unpacked from the repo root.
   nearest boxed ancestor decide; a base made translucent by group opacity (`faded`) does
   NOT stop the overlap search; a placeholder's own font (`::placeholder`) sets its
   threshold; large bold text starts at exactly 14pt = 18.6667px (18.66px is not large);
-  Lc 90 also lists 24px at weight 200. `findings.js` `snippet()` redacts a password
+  Lc 90 also lists 24px at weight 200. `findings.js` `snippet()` redacts a data
   input's `value` attribute for EVERY checker (the clone, not the page). The popup
   aborts a contrast run whose tab changed (side panel), stores at most 1000 table rows
   (`total` keeps the real count), writes the three checkboxes as one object from the
@@ -480,7 +480,13 @@ bundler, no TypeScript**. Loaded unpacked from the repo root.
 - **Findings schema** (shared with the scanner; both CSV writers must stay in sync):
   `{tool, wcag, severity: fail|warn|review, selector, snippet, details, url,
   timestamp, status}`. Popup stamps url/timestamp/status (url only when the finding
-  carries none — Input watcher findings keep the page the field was on). Severity semantics:
+  carries none — Input watcher findings keep the page the field was on). `snippet`
+  (findings.js) is the opening tag, with an `<input>`'s non-empty `value` attribute
+  replaced by `•••` unless the type is button/submit/reset/checkbox/radio (there it
+  is the label or the option): React 18 and 19 write a controlled input's current
+  value to the attribute, password fields included, and snippets go to the
+  `chrome.storage.local` history and the CSV (security audit 2026-12-10; other
+  attributes, such as an `href` with a token, are not filtered). Severity semantics:
   `review` = heuristic couldn't verify, human must check — grade honestly, never
   upgrade uncertain findings to `fail`.
 - **Diff fingerprint** is `tool|wcag|selector` against `chrome.storage.local`
@@ -518,7 +524,9 @@ bundler, no TypeScript**. Loaded unpacked from the repo root.
   `tools/keyboard-trap-scan/lib/focusables.js`, and `popup/csv.js` vs
   `tools/keyboard-trap-scan/lib/csv.js`. The scanner must stay standalone (no shared
   imports possible without a build step). When touching one sibling, update the other.
-  The sync contract for csv.js is the findings COLUMN SET; `buildCsv`/`downloadTable`
+  The sync contract for csv.js is the findings COLUMN SET and `field()` (it puts an
+  apostrophe before a cell that starts with `= + - @`, tab or CR, so a spreadsheet
+  does not run page text as a formula); `buildCsv`/`downloadTable`
   (column-parameterized, used by the live-region log export) are popup-only and
   deliberately absent from the scanner sibling.
 

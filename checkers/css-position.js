@@ -328,7 +328,14 @@ if (!globalThis.__a11yCssPositionChecker) {
       if (el.shadowRoot) F.collectMatching(el.shadowRoot, F.INTERACTIVE_SELECTOR, list);
       const hit = list.find((c) => F.isVisible(c));
       if (!hit) return null;
-      const name = (hit.getAttribute('aria-label') || hit.textContent || hit.getAttribute('value') || '').replace(/\s+/g, ' ').trim();
+      // An input's value is a label only on a button-type input; on a field it
+      // is data (what the user typed), and the details go to the run history
+      // and the CSV (security review 2026-12-10, as findings.js snippet()).
+      // A textarea's or an editable element's text is data the same way.
+      const type = (hit.getAttribute('type') || '').trim().toLowerCase();
+      const valueIsLabel = hit.tagName !== 'INPUT' || ['button', 'submit', 'reset'].includes(type);
+      const textIsData = hit.tagName === 'TEXTAREA' || hit.isContentEditable;
+      const name = (hit.getAttribute('aria-label') || (!textIsData && hit.textContent) || (valueIsLabel && hit.getAttribute('value')) || '').replace(/\s+/g, ' ').trim();
       return name ? `“${quote(name)}”` : `a ${hit.tagName.toLowerCase()}`;
     }
 
