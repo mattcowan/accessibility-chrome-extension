@@ -333,6 +333,10 @@ const NODE_GONE = /No node with given id|Could not find (node|object) with given
 // - Runtime.releaseObjectGroup also releases objects made in this world.
 const HELPER_WORLD = 'a11y-modes-cdp-helpers';
 
+// The TOP frame's world only: both helpers read the top document, and nodes
+// in iframes are skipped (see PATH_FN). A read that lands during a navigation
+// can fail here or in a later call ("Cannot find context"); that is intended,
+// and the read then reports ok:false instead of a partial list.
 async function helperContext(tabId) {
   const { frameTree } = await sendCommand(tabId, 'Page.getFrameTree');
   const { executionContextId } = await sendCommand(tabId, 'Page.createIsolatedWorld', {
