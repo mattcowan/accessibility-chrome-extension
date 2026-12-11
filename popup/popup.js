@@ -209,8 +209,10 @@ async function applySetting(msg, revert) {
   banner('');
   const target = takeTarget();
   const res = await send({ ...msg, tabId: target.id });
-  // The side panel switched tabs during the call: the controls now show the
-  // other tab's state (the refresh drew it), so neither revert nor redraw.
+  // The side panel switched tabs (or the tab navigated) during the call: the
+  // refresh redrew the controls from the shown tab's real state, so neither
+  // revert nor redraw. A failure on the old tab then shows no banner on this
+  // one; that tab's controls show its real state when the tester returns.
   if (!showsTarget(target)) return;
   if (!res || !res.ok) {
     banner(res && res.error ? res.error : 'Something went wrong applying the setting.');
@@ -1059,6 +1061,9 @@ const TABLES_ENTRY = () => CHECKERS.find((c) => c.id === 'tables');
 // the radio button just changed).
 let ownTablesStamp = null;
 
+// The `target` default is taken when the call starts. A caller that awaits
+// anything first must pass its own target, or a side panel switch during
+// that await sends this run to the new tab (same for execCssPosition).
 async function execTables(entry, { draw = true, focus = null, target = takeTarget() } = {}) {
   const ax = await send({ type: 'tableAX', tabId: target.id }).catch((e) => ({ ok: false, error: e.message }));
   const classKey = tableClassKey(target);
