@@ -461,7 +461,23 @@ bundler, no TypeScript**. Loaded unpacked from the repo root.
   (copied to a temp `.mjs`: popup/ has no package.json). It never touches the target
   page with Playwright (no `page.evaluate`: #15). Batch errors become `(page)`
   reviews. Interactive tools (error capture, input watcher, locator, inspectors) are
-  out of scope.
+  out of scope. A local-file target is served by `serveFolder` on 127.0.0.1, and the
+  page is then SAME-ORIGIN with its folder (its scripts can fetch every file the
+  server serves; as `file://` they could not). So the server answers 403 to any
+  `Host` other than `127.0.0.1:<its port>` (DNS rebinding) and 404 to any path with a
+  dot-file or dot-folder segment (`.env`, `.git/`; checked after `path.join`, split
+  on `path.sep`, so a `\` on Windows cannot slip past, and checked AGAIN on
+  `fs.realpathSync.native`: a Windows 8.3 short name — `ENV~1` for `.env` — opens the
+  dot-file with no dot in the request, and plain `realpathSync` keeps the short
+  name; the real-path prefix test also stops a symlink out of the folder — found in
+  the cross-session review 2026-12-11); a target whose own name
+  starts with a dot is a `UsageError` (exit 2). Non-dot files stay readable by the
+  page: the README says not to run it on untrusted HTML. The E2E `[cli]` section
+  probes this during a real run (a long `--settle` keeps the server up). Chromium
+  runs with `chromiumSandbox: true` (Playwright's default is false); `--no-sandbox`
+  turns it off (root, most containers) and a failed launch with the sandbox on says
+  to try it. `tools/keyboard-trap-scan/scan.js` does the same; the E2E's own
+  `launch()` is unchanged.
 - `test-pages/*.html` — deliberate-defect fixtures. Every defect element carries a
   `data-expect="fail|warn|review|pass"` attribute; the E2E verify script asserts
   against these. Self-contained inline CSS/JS is intentional — ignore inline-style
