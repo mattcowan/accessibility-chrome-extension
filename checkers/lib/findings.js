@@ -16,14 +16,26 @@ if (!globalThis.__a11yFindings) {
       };
     }
 
+    // An <input>'s value attribute stays in a snippet only where it is the
+    // control's label or option, never where it is data. Snippets go to the
+    // run history (chrome.storage.local) and the CSV, and the attribute can
+    // hold what the user typed: React 18 and 19 write a controlled input's
+    // current value to it, password fields included (security audit
+    // 2026-12-10), and a server can send a form already filled in or a
+    // hidden token.
+    const VALUE_IS_LABEL = new Set(['button', 'submit', 'reset', 'checkbox', 'radio']);
+
     // Opening tag only — child content is noise in a CSV cell.
     function snippet(el) {
       try {
         const clone = el.cloneNode(false);
-        // A password field's value attribute must never reach a stored
-        // finding, the history or a CSV (the clone is detached, so this
-        // changes nothing on the page).
-        if (clone.tagName === 'INPUT' && (clone.getAttribute('type') || '').toLowerCase() === 'password' && clone.hasAttribute('value')) {
+        // The clone is detached, so this changes nothing on the page. An
+        // empty value="" holds nothing and stays as it is.
+        if (
+          clone.tagName === 'INPUT' &&
+          clone.getAttribute('value') &&
+          !VALUE_IS_LABEL.has((clone.getAttribute('type') || '').trim().toLowerCase())
+        ) {
           clone.setAttribute('value', '•••');
         }
         let html = clone.outerHTML || `<${el.tagName.toLowerCase()}>`;

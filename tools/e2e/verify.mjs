@@ -1749,6 +1749,51 @@ async function cliSections() {
   }
 }
 
+// What the tool stores and exports (security audit 2026-12-10): no field
+// value in a snippet, no formula at the start of an exported cell.
+async function securitySections() {
+  const env = await launch('no-user-gesture-required');
+  // The fixture's data-expect (Target size), then the snippets of that run.
+  const f = await assertPage(env, '[security]', 'security.html', { tool: 'target-size', buttonId: 'run-target-size', wcag: '2.5.8', waitMs: 500 });
+  const snippetOf = (sel) => (f.find((x) => x.selector === sel) || {}).snippet || '';
+  for (const [sel, secret, what] of [
+    ['#sec-email', 'jane.doe', 'a text field'],
+    ['#sec-password', 'hunter2', 'a password field'],
+    ['#sec-untyped', '555-0100', 'a field with no type attribute'],
+  ]) {
+    check(`[security] ${what}: the value is not in its snippet`,
+      /value="•••"/.test(snippetOf(sel)) && !JSON.stringify(f).includes(secret), snippetOf(sel));
+  }
+  check('[security] a submit button keeps its value (its label) in the snippet', /value="Send"/.test(snippetOf('#sec-submit')), snippetOf('#sec-submit'));
+  check('[security] a radio button keeps its value (its option) in the snippet', /value="premium"/.test(snippetOf('#sec-radio')), snippetOf('#sec-radio'));
+  const history = await env.popup.evaluate(async () => JSON.stringify(await chrome.storage.local.get(null)));
+  check('[security] the run history holds no field value', /sec-email/.test(history) && !/hunter2|jane\.doe|555-0100/.test(history), history.slice(0, 300));
+
+  // The live-region log export: a message that starts with "=" gets a
+  // leading apostrophe, so a spreadsheet shows it as text.
+  const { page } = await openFixture(env, 'security.html', 500);
+  await clickAndWait(env, 'toggle-live-regions', /^live-regions: monitoring/);
+  await page.click('#sec-announce');
+  await sleep(500);
+  const [download] = await Promise.all([env.popup.waitForEvent('download', { timeout: 15000 }), env.popup.click('#export-live-log')]);
+  const csvFile = path.join(os.tmpdir(), `a11y-live-${process.pid}.csv`);
+  await download.saveAs(csvFile);
+  const csv = fs.readFileSync(csvFile, 'utf8');
+  fs.rmSync(csvFile, { force: true });
+  check('[security] the live-region log export has the message', /HYPERLINK/.test(csv), csv.slice(0, 300));
+  check('[security] the exported message cell starts with an apostrophe, not =', /,"'=HYPERLINK/.test(csv) && !/(^|,)"?=/m.test(csv), csv.slice(0, 400));
+  await clickAndWait(env, 'toggle-live-regions', /^live-regions: monitor stopped/);
+  await page.close();
+  await env.ctx.close();
+
+  // The scanner's sibling writer treats the same cells the same way.
+  const { pathToFileURL } = await import('node:url');
+  const scannerCsv = await import(pathToFileURL(path.join(REPO, 'tools', 'keyboard-trap-scan', 'lib', 'csv.js')).href);
+  const out = scannerCsv.toCsv([{ tool: 't', wcag: '\tz', selector: '=1+1', snippet: '@x', details: '-2', url: '+y' }]);
+  check('[security] the scanner CSV puts an apostrophe before = + - @ and tab cells',
+    out.includes("\r\nt,'\tz,,'=1+1,'@x,'-2,'+y,,\r\n"), JSON.stringify(out));
+}
+
 // The audio checker (1.4.2 / TT 2.A) and Reload and record: real sound.
 // Run with --audio or --all.
 async function audioSections() {
@@ -1926,6 +1971,7 @@ try {
   if (RUN_SILENT) {
     await silentSections();
     await cliSections();
+    await securitySections();
   }
   if (RUN_AUDIO) await audioSections();
 } catch (e) {

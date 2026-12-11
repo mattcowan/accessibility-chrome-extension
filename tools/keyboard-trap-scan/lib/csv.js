@@ -15,8 +15,16 @@ export const COLUMNS = [
   'status',
 ];
 
+// A cell that starts with = + - @ (or a tab or CR) is run as a formula by
+// Excel, LibreOffice Calc and Google Sheets, quoted or not. Page text can
+// start a cell (the message and role columns of the popup's live-region log;
+// a selector, if a page replaces this scanner's in-page helper), so a page
+// could put a formula in the tester's export. Such a cell gets a leading
+// apostrophe, which a spreadsheet shows as text (OWASP "CSV injection").
+// Keep the two csv.js siblings' field() the same.
 function field(value) {
-  const s = value == null ? '' : String(value);
+  let s = value == null ? '' : String(value);
+  if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`;
   if (/[",\r\n]/.test(s)) {
     return `"${s.replace(/"/g, '""')}"`;
   }
