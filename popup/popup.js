@@ -346,10 +346,10 @@ function fullHistoryFinding(e, tool, runUrl) {
 // history of the least recently written URLs (all their tool keys) until it
 // does not. keepUrl (the run's own URL) is never removed. Reads the history
 // only when over budget, so a normal run costs one getBytesInUse call.
-async function pruneHistory(needed, keepUrl) {
-  const budget = historyBudget();
+// Returns the number of keys removed.
+async function pruneHistory(needed, keepUrl, budget = historyBudget()) {
   let used = await chrome.storage.local.getBytesInUse(null);
-  if (used + needed <= budget) return;
+  if (used + needed <= budget) return 0;
   const keys = await historyKeys();
   const values = keys.length ? await chrome.storage.local.get(keys) : {};
   const groups = new Map();
@@ -369,31 +369,46 @@ async function pruneHistory(needed, keepUrl) {
     used -= g.bytes;
   }
   if (remove.length) await chrome.storage.local.remove(remove);
+  return remove.length;
 }
 
-// Writes one history entry. A quota error is retried once after pruning;
-// if it fails again the run's history is skipped (returns false). Any other
-// error propagates.
+// Writes one history entry: {saved, removed}. A quota error is retried once
+// after a harder prune (to half the quota: the first prune can remove nothing
+// when getBytesInUse reads under the budget but the write still does not
+// fit). If it fails again, the run's history is skipped. A failed prune is
+// not fatal either: the findings matter more than the history, so the write
+// is tried anyway. Any other error from the write propagates.
 async function writeHistory(key, value, keepUrl, oldBytes) {
   const needed = entryBytes(key, value) - oldBytes;
-  for (let attempt = 0; attempt < 2; attempt++) {
-    await pruneHistory(needed, keepUrl);
+  const quota = chrome.storage.local.QUOTA_BYTES || 10485760;
+  const budgets = [historyBudget(), Math.floor(quota * 0.5)];
+  let removed = 0;
+  for (const budget of budgets) {
+    try {
+      removed += await pruneHistory(needed, keepUrl, budget);
+    } catch {
+      // Try the write as it is.
+    }
     try {
       await chrome.storage.local.set({ [key]: value });
-      return true;
+      return { saved: true, removed };
     } catch (e) {
       if (!isQuotaError(e)) throw e;
     }
   }
-  return false;
+  return { saved: false, removed };
 }
 
 // The run's own result message replaces the status line right after the
-// store, so the note also goes in the banner, which stays until the next run.
-function historyNotSaved(tool) {
+// store, so the note also goes in the banner. The banner stays until the
+// next action that clears it (a run, a click on a finding, a setting).
+function historyNotSaved(tool, removed) {
+  const freed = removed
+    ? `Removing the history of other URLs (${removed} stored run${removed === 1 ? '' : 's'}) did not make enough space.`
+    : 'There was no history of other URLs left to remove.';
   const text =
-    `${tool}: the findings are complete, but the history of this run was not saved. The extension storage is full, ` +
-    'and removing the history of other URLs did not make enough space. The next run cannot mark findings new, existing or resolved against this run.';
+    `${tool}: the findings are complete, but the history of this run was not saved. The extension storage is full. ${freed} ` +
+    'The next run cannot mark findings new, existing or resolved against this run.';
   banner(text);
   announce(text);
 }
@@ -428,8 +443,8 @@ async function storeToolFindings(tool, rawFindings, { final = true, target = tab
   // fails on the quota is skipped, and the findings are still stored below.
   if (final) {
     const entry = { at: Date.now(), findings: stamped.map((f) => slimHistoryFinding(f, url)) };
-    const saved = await writeHistory(histKey, entry, histUrl, prev ? entryBytes(histKey, prev) : 0);
-    if (!saved) historyNotSaved(tool);
+    const { saved, removed } = await writeHistory(histKey, entry, histUrl, prev ? entryBytes(histKey, prev) : 0);
+    if (!saved) historyNotSaved(tool, removed);
   }
 
   const store = await getStore(t);
@@ -2368,12 +2383,22 @@ function wireReport() {
     announce('Cleared the findings for this tab.');
   });
 
-  $('clear-history').addEventListener('click', async () => {
-    // Match the URL part exactly: a prefix test would also take "…/b:x" for "…/b".
-    const url = normUrl(tab.url);
-    const keys = (await historyKeys()).filter((k) => historyUrlOf(k) === url);
-    if (keys.length) await chrome.storage.local.remove(keys);
-    announce(`Cleared ${keys.length} stored run(s) for this URL.`);
+  $('clear-history').addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    if (isBusy(btn)) return;
+    setBusy(btn, true);
+    banner('');
+    try {
+      // Match the URL part exactly: a prefix test would also take "…/b:x" for "…/b".
+      const url = normUrl(tab.url);
+      const keys = (await historyKeys()).filter((k) => historyUrlOf(k) === url);
+      if (keys.length) await chrome.storage.local.remove(keys);
+      announce(`Cleared ${keys.length} stored run(s) for this URL.`);
+    } catch (err) {
+      banner(`Could not clear the history: ${err && err.message ? err.message : err}`);
+    } finally {
+      setBusy(btn, false);
+    }
   });
 
   // Removes every history:* key and nothing else (settings, table choices and
