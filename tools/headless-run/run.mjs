@@ -336,8 +336,11 @@ async function run(opts, registry, columns) {
       });
     } catch (e) {
       if (opts.sandbox) {
-        e.message += '\nChromium started with its sandbox on and did not start. As root or in a ' +
-          'container, try --no-sandbox (only on pages you trust).';
+        // Any launch error gets the hint (a missing browser too): a sandbox
+        // failure's wording differs by OS and Chromium version, so the hint
+        // says when it applies instead of guessing from the message.
+        e.message += '\nThe sandbox was on. If Chromium could not start because of its sandbox (as root or in ' +
+          'a container), try --no-sandbox (only on pages you trust).';
       }
       throw e;
     }
