@@ -4,7 +4,7 @@
 //
 //   node tools/headless-run/run.mjs <url|file> [--checkers id,id]
 //     [--reduced-motion] [--reflow 320|320zoom] [--json file|-] [--csv file|-]
-//     [--settle ms] [--timeout s]
+//     [--settle ms] [--timeout s] [--no-sandbox]
 //
 // Needs the scanner's Playwright install (`cd tools/keyboard-trap-scan &&
 // npm ci && npx playwright install chromium`). Run with --help for the
@@ -81,6 +81,9 @@ Options:
                        With neither, the JSON goes to stdout.
   --settle <ms>        Wait after the page loads, before checking (default 1500).
   --timeout <s>        Give up on the batch after this long (default 600).
+  --no-sandbox         Start Chromium with its sandbox off. The sandbox is on by
+                       default. Chromium cannot start with it as root or in most
+                       containers; use this flag there, and only on pages you trust.
   -h, --help           Show this help.
 
 Exit codes: 0 no fail finding, 1 at least one fail, 2 usage or run error.
@@ -98,6 +101,7 @@ function parseCli(argv, registry) {
       csv: { type: 'string' },
       settle: { type: 'string', default: '1500' },
       timeout: { type: 'string', default: '600' },
+      'no-sandbox': { type: 'boolean', default: false },
       help: { type: 'boolean', short: 'h', default: false },
     },
   });
@@ -149,6 +153,7 @@ function parseCli(argv, registry) {
     csv: values.csv,
     settleMs: settle,
     timeoutMs: timeout * 1000,
+    sandbox: !values['no-sandbox'],
   };
 }
 
@@ -164,10 +169,30 @@ const TYPES = {
 
 // A local file's folder over http on 127.0.0.1 (extensions cannot inject
 // into file:// pages without a per-extension setting).
+// The page under test is same-origin with this server, so its scripts can
+// fetch any file served here (as a file:// page they could not), and any
+// local process can ask too. Two limits: the Host header must be this
+// server's own address (a web page that points its own host name at
+// 127.0.0.1, DNS rebinding, sends another one), and a path with a dot-file
+// or dot-folder segment (.env, .git/) is never served.
+// Both path tests run again on the REAL path (fs.realpathSync.native): on
+// Windows an 8.3 short name (ENV~1 for .env, GIT~1 for .git) opens the dot
+// file under a name with no dot, and only the native realpath gives the long
+// name back (plain realpathSync keeps ENV~1; verified 2026-12-11). The real
+// path also stops a symlink or junction that points out of the folder.
+const withSep = (dir) => (dir.endsWith(path.sep) ? dir : dir + path.sep);
+const hasDotPart = (prefix, p) => p.slice(prefix.length).split(path.sep).some((part) => part.startsWith('.'));
+
 async function serveFolder(root) {
   // A root at the top of a drive ("C:\") already ends in the separator.
-  const prefix = root.endsWith(path.sep) ? root : root + path.sep;
+  const prefix = withSep(root);
+  const realPrefix = withSep(fs.realpathSync.native(root));
   const server = http.createServer((req, res) => {
+    // server.address() is valid here: requests arrive only after listen.
+    if (req.headers.host !== `127.0.0.1:${server.address().port}`) {
+      res.writeHead(403).end('Forbidden');
+      return;
+    }
     let rel;
     try {
       rel = decodeURIComponent(new URL(req.url, 'http://x').pathname);
@@ -178,12 +203,22 @@ async function serveFolder(root) {
       return;
     }
     const p = path.join(root, rel);
-    if (!p.startsWith(prefix) || !fs.existsSync(p) || fs.statSync(p).isDirectory()) {
+    // path.join gives the platform separator (\ on Windows), also for a
+    // request that used / or an encoded \.
+    let real = null;
+    if (p.startsWith(prefix) && !hasDotPart(prefix, p) && fs.existsSync(p)) {
+      try {
+        real = fs.realpathSync.native(p);
+      } catch {
+        real = null;
+      }
+    }
+    if (!real || !real.startsWith(realPrefix) || hasDotPart(realPrefix, real) || fs.statSync(real).isDirectory()) {
       res.writeHead(404).end('Not found');
       return;
     }
-    const type = TYPES[path.extname(p).toLowerCase()] || 'application/octet-stream';
-    res.writeHead(200, { 'content-type': type }).end(fs.readFileSync(p));
+    const type = TYPES[path.extname(real).toLowerCase()] || 'application/octet-stream';
+    res.writeHead(200, { 'content-type': type }).end(fs.readFileSync(real));
   });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   return { server, base: `http://127.0.0.1:${server.address().port}/` };
@@ -217,6 +252,9 @@ async function resolveTarget(target) {
   }
   if (!fs.existsSync(file) || fs.statSync(file).isDirectory()) {
     throw new UsageError(`Not an http(s) URL or an HTML file: ${target}`);
+  }
+  if (path.basename(file).startsWith('.')) {
+    throw new UsageError(`The local server does not serve dot-files. Rename the file: ${target}`);
   }
   const { server, base } = await serveFolder(path.dirname(file));
   return { url: base + encodeURIComponent(path.basename(file)) + suffix, server };
@@ -283,15 +321,26 @@ async function run(opts, registry, columns) {
   const { url, server } = await resolveTarget(opts.target);
   let ctx = null;
   try {
-    ctx = await chromium.launchPersistentContext(path.join(work, 'profile'), {
-      headless: true,
-      channel: 'chromium',
-      args: [`--disable-extensions-except=${ext}`, `--load-extension=${ext}`, '--mute-audio'],
-      // Playwright hides scrollbars in headless mode. A page then gets the
-      // scrollbar's width back (320 px at the Reflow viewport, not ~305), so
-      // its layout and widths differ from a headed Chrome on Windows or Linux.
-      ignoreDefaultArgs: ['--hide-scrollbars'],
-    });
+    try {
+      ctx = await chromium.launchPersistentContext(path.join(work, 'profile'), {
+        headless: true,
+        channel: 'chromium',
+        // Playwright's default is false (sandbox off). The runner opens
+        // pages the tester may not have written, so it is on unless asked.
+        chromiumSandbox: opts.sandbox,
+        args: [`--disable-extensions-except=${ext}`, `--load-extension=${ext}`, '--mute-audio'],
+        // Playwright hides scrollbars in headless mode. A page then gets the
+        // scrollbar's width back (320 px at the Reflow viewport, not ~305), so
+        // its layout and widths differ from a headed Chrome on Windows or Linux.
+        ignoreDefaultArgs: ['--hide-scrollbars'],
+      });
+    } catch (e) {
+      if (opts.sandbox) {
+        e.message += '\nChromium started with its sandbox on and did not start. As root or in a ' +
+          'container, try --no-sandbox (only on pages you trust).';
+      }
+      throw e;
+    }
     let [sw] = ctx.serviceWorkers();
     if (!sw) sw = await ctx.waitForEvent('serviceworker', { timeout: 15000 });
     const popupUrl = `chrome-extension://${new URL(sw.url()).host}/popup/popup.html`;

@@ -1747,6 +1747,67 @@ async function cliSections() {
     await assertPage(popupEnv, '[popup frame crash]', 'frame-crash.html', { tool: 'target-size', buttonId: 'run-target-size', wcag: '2.5.8', waitMs: 1500 });
     await popupEnv.ctx.close();
   }
+  // The local-file server (audit 2026-12-10, #5): a local target whose own
+  // name starts with a dot is a usage error; during a real run the server
+  // refuses another Host (403) and any dot-file or dot-folder path (404), and
+  // still serves a plain file. The probes use the address the run itself
+  // prints, while a long --settle keeps the server up.
+  {
+    const site = fs.mkdtempSync(path.join(os.tmpdir(), 'a11y-cli-site-'));
+    fs.mkdirSync(path.join(site, '.git'));
+    fs.writeFileSync(path.join(site, '.env'), 'SECRET=1');
+    fs.writeFileSync(path.join(site, '.git', 'config'), 'x');
+    fs.writeFileSync(path.join(site, 'data.txt'), 'plain');
+    fs.copyFileSync(path.join(REPO, 'test-pages', 'form-labels.html'), path.join(site, 'page.html'));
+    fs.copyFileSync(path.join(REPO, 'test-pages', 'form-labels.html'), path.join(site, '.hidden.html'));
+    const dot = await runCli([path.join(site, '.hidden.html')]);
+    check('[cli] a local target whose name starts with a dot exits 2 with the usage message', dot.code === 2 &&
+      /does not serve dot-files/.test(dot.stderr) && !dot.stdout, `exit ${dot.code}: ${dot.stderr}`);
+
+    const child = execFile(process.execPath, [CLI, path.join(site, 'page.html'), '--checkers', 'form-labels',
+      '--settle', '15000', '--json', '-'], { maxBuffer: 1e8 });
+    let stderr = '';
+    const done = new Promise((resolve) => child.on('close', (code) => resolve(code)));
+    const origin = await new Promise((resolve) => {
+      const timer = setTimeout(() => resolve(null), 60000);
+      child.stderr.on('data', (d) => {
+        stderr += d;
+        const m = stderr.match(/Loading (http:\/\/127\.0\.0\.1:\d+)\//);
+        if (m) {
+          clearTimeout(timer);
+          resolve(m[1]);
+        }
+      });
+    });
+    const get = (url, headers = {}) => new Promise((resolve) => {
+      http.get(url, { headers }, (res) => {
+        res.resume();
+        res.on('end', () => resolve(res.statusCode));
+      }).on('error', (e) => resolve(e.code));
+    });
+    if (!origin) {
+      check('[cli] the local-file server printed its address', false, stderr);
+    } else {
+      const port = new URL(origin).port;
+      check('[cli] the local-file server serves a plain file', (await get(`${origin}/data.txt`)) === 200);
+      check('[cli] the local-file server refuses another Host header (403)',
+        (await get(`${origin}/data.txt`, { Host: 'evil.example' })) === 403 &&
+        (await get(`${origin}/data.txt`, { Host: `localhost:${port}` })) === 403);
+      check('[cli] the local-file server does not serve dot-files or dot-folders (404)',
+        (await get(`${origin}/.env`)) === 404 && (await get(`${origin}/.git/config`)) === 404 &&
+        (await get(`${origin}/%2eenv`)) === 404 && (await get(`${origin}/.hidden.html`)) === 404);
+      // Windows 8.3 short names open a dot-file under a name with no dot
+      // (ENV~1 = .env). Only where the volume made them; elsewhere nothing
+      // to probe, and the check says so.
+      const shortNames = ['ENV~1', path.join('GIT~1', 'config')].filter((n) => fs.existsSync(path.join(site, n)));
+      const shortCodes = await Promise.all(shortNames.map((n) => get(`${origin}/${n.split(path.sep).join('/')}`)));
+      check(`[cli] the local-file server does not serve a dot-file by its 8.3 short name (404; ${shortNames.length ? shortNames.join(', ') : 'no short names on this volume'})`,
+        shortCodes.every((c) => c === 404), JSON.stringify({ shortNames, shortCodes }));
+    }
+    const code = await done;
+    check('[cli] the run that was probed still finished (exit 0 or 1)', code === 0 || code === 1, `exit ${code}: ${stderr.slice(-300)}`);
+    fs.rmSync(site, { recursive: true, force: true });
+  }
 }
 
 // The audio checker (1.4.2 / TT 2.A) and Reload and record: real sound.

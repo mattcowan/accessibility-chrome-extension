@@ -11,13 +11,17 @@
 // an inescapable one is a 'fail' and the scan stops.
 //
 // Usage: node scan.js <url> [--max-tabs 200] [--out report.csv] [--headed]
+//   [--no-sandbox]
+//
+// Chromium's sandbox is ON (Playwright's own default is off). As root or in
+// most containers Chromium cannot start with it: pass --no-sandbox there.
 
 import { writeFile } from 'node:fs/promises';
 import { chromium } from 'playwright';
 import { HELPERS_SOURCE } from './lib/focusables.js';
 import { toCsv } from './lib/csv.js';
 
-const USAGE = 'Usage: node scan.js <url> [--max-tabs 200] [--out report.csv] [--headed]';
+const USAGE = 'Usage: node scan.js <url> [--max-tabs 200] [--out report.csv] [--headed] [--no-sandbox]';
 
 function usageError(message) {
   console.error(`${message}\n${USAGE}`);
@@ -25,7 +29,7 @@ function usageError(message) {
 }
 
 function parseArgs(argv) {
-  const args = { url: null, maxTabs: 200, out: 'report.csv', headed: false };
+  const args = { url: null, maxTabs: 200, out: 'report.csv', headed: false, sandbox: true };
   const valueFor = (flag, i) => {
     const v = argv[i];
     if (v === undefined || v.startsWith('--')) usageError(`${flag} requires a value.`);
@@ -41,6 +45,8 @@ function parseArgs(argv) {
       args.out = valueFor(a, ++i);
     } else if (a === '--headed') {
       args.headed = true;
+    } else if (a === '--no-sandbox') {
+      args.sandbox = false;
     } else if (!a.startsWith('--') && !args.url) {
       args.url = a;
     } else {
@@ -100,7 +106,16 @@ async function probeEscape(page, cycleIds, cycleLen) {
 async function main() {
   const args = parseArgs(process.argv);
   const findings = [];
-  const browser = await chromium.launch({ headless: !args.headed });
+  let browser;
+  try {
+    browser = await chromium.launch({ headless: !args.headed, chromiumSandbox: args.sandbox });
+  } catch (e) {
+    if (args.sandbox) {
+      e.message += '\nChromium started with its sandbox on and did not start. As root or in a ' +
+        'container, try --no-sandbox (only on pages you trust).';
+    }
+    throw e;
+  }
   const page = await browser.newPage();
   await page.addInitScript(HELPERS_SOURCE);
 

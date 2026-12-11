@@ -18,7 +18,7 @@ npx playwright install chromium
 ## Usage
 
 ```bash
-node scan.js <url> [--max-tabs 200] [--out report.csv] [--headed]
+node scan.js <url> [--max-tabs 200] [--out report.csv] [--headed] [--no-sandbox]
 ```
 
 ### Flags
@@ -27,6 +27,7 @@ node scan.js <url> [--max-tabs 200] [--out report.csv] [--headed]
 - `--max-tabs N` (default 200): Stop after N Tab presses (to cap runtime on infinite-loop pages).
 - `--out FILE` (default `report.csv`): Write findings to FILE in CSV format.
 - `--headed`: Run with the browser window visible (useful for debugging focus movement).
+- `--no-sandbox`: Start Chromium with its sandbox off. The sandbox is on by default, because the scanner opens pages that you may not have written. Chromium cannot start with the sandbox as root or in most containers. If the launch fails, the error tells you to try this flag. Use it only on pages you trust.
 
 ### Exit codes
 
