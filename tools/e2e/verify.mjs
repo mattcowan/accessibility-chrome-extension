@@ -1664,6 +1664,95 @@ async function silentSections() {
     }
   }
   await env.ctx.close();
+
+  // ============ audit 7: a tab switch in the side panel during a run ============
+  // Every run takes its tab once, at its start. The panel switches `tab` on
+  // tabs.onActivated; the batch must still run every step on, and store
+  // every result under, the tab it started on (A), and must not draw A's
+  // results into B's view. The auto-update watch (first in the batch) makes
+  // the switch land before the other steps: its own guard abandons it on a
+  // switch, and the batch goes on.
+  env = await launch('no-user-gesture-required', { panel: true });
+  {
+    const pageB = await env.ctx.newPage();
+    await pageB.goto(BASE + 'focus-styles.html');
+    // A last, so it is the active tab when the panel binds.
+    const { page: pageA, tabId: tabA } = await openFixture(env, 'form-labels.html', 800);
+    const urlA = pageA.url();
+    const urlB = pageB.url();
+    const tabB = await env.popup.evaluate(async (u) => (await chrome.tabs.query({ url: u }))[0].id, urlB);
+    // The panel adds its tab listeners at the end of init.
+    await sleep(1500);
+    const ids = ['auto-update', 'motion', 'focus-visibility', 'form-labels', 'tables', 'css-position', 'contrast', 'target-size', 'text-spacing-analyze'];
+    await env.popup.evaluate((ids) => {
+      for (const b of document.querySelectorAll('.batch-select')) b.checked = ids.includes(b.dataset.batchId);
+      document.getElementById('auto-update-seconds').value = '6';
+      document.getElementById('status').textContent = '';
+    }, ids);
+    await env.popup.click('#run-selected');
+    const watching = await pageA
+      .waitForFunction(() => document.documentElement.dataset.a11yAutoUpdate === 'watching', null, { timeout: 15000 })
+      .then(() => true, () => false);
+    check('[run-tab] the batch started its auto-update watch on tab A', watching);
+    await pageB.bringToFront();
+    await env.popup.waitForFunction(() => /^Batch complete/.test(document.getElementById('status').textContent), null, { timeout: 180000, polling: 100 });
+    const got = await env.popup.evaluate(async ({ tabA, tabB }) => {
+      const s = await chrome.storage.session.get(null);
+      const history = Object.keys(await chrome.storage.local.get(null)).filter((k) => k.startsWith('history:'));
+      return {
+        storeA: s[`findings:${tabA}`] || null,
+        storeB: s[`findings:${tabB}`] || null,
+        batchA: s[`batch:${tabA}`] || null,
+        batchB: s[`batch:${tabB}`] || null,
+        tablesA: s[`tables:${tabA}`] || null,
+        tablesB: s[`tables:${tabB}`] || null,
+        contrastA: s[`contrast:${tabA}`] || null,
+        contrastB: s[`contrast:${tabB}`] || null,
+        history,
+        summary: document.getElementById('report-summary').textContent,
+        badges: [...document.querySelectorAll('.badge:not([hidden])')].map((b) => b.id),
+        tablesShown: !document.getElementById('tables-panel').hidden,
+      };
+    }, { tabA, tabB });
+    const tools = ['motion', 'focus-visibility', 'form-labels', 'tables', 'css-position', 'target-size', 'text-spacing'];
+    const storedA = got.storeA ? Object.keys(got.storeA.tools) : [];
+    check('[run-tab] the batch outcome is stored for tab A only, and every step after the switch ran',
+      !!got.batchA && !got.batchB && got.batchA.ran === tools.length,
+      JSON.stringify({ batchA: got.batchA, batchB: got.batchB }));
+    // Their own guards: the watch and the contrast run stop on a tab switch.
+    const stopped = got.batchA ? got.batchA.errors.filter((e) => /tab changed/i.test(e.error)).map((e) => e.id).sort() : [];
+    check('[run-tab] auto-update and contrast stop on the switch (their own guards), the batch goes on',
+      JSON.stringify(stopped) === JSON.stringify(['auto-update', 'contrast']) && !got.contrastA && !got.contrastB,
+      JSON.stringify({ errors: got.batchA && got.batchA.errors, contrastA: !!got.contrastA, contrastB: !!got.contrastB }));
+    check('[run-tab] findings of every step are stored under tab A with tab A\'s URL',
+      !!got.storeA && got.storeA.url === urlA && tools.every((t) => storedA.includes(t)) &&
+        Object.values(got.storeA.tools).every((d) => d.findings.every((f) => f.url === urlA)),
+      JSON.stringify({ url: got.storeA && got.storeA.url, tools: storedA }));
+    check('[run-tab] nothing from the run is stored under tab B (findings, Tables list)',
+      (!got.storeB || !Object.keys(got.storeB.tools).length) && !got.tablesB && !!got.tablesA && got.tablesA.url === urlA,
+      JSON.stringify({ storeB: got.storeB && Object.keys(got.storeB.tools), tablesB: !!got.tablesB, tablesA: got.tablesA && got.tablesA.url }));
+    const histA = `history:${urlA}:`;
+    check('[run-tab] the run history is written for tab A\'s URL only',
+      tools.every((t) => got.history.includes(histA + t)) && !got.history.some((k) => k.startsWith(`history:${urlB}:`)),
+      JSON.stringify(got.history));
+    check('[run-tab] the panel shows tab B\'s empty report, not tab A\'s results',
+      got.summary === 'No findings yet.' && !got.badges.length && !got.tablesShown,
+      JSON.stringify({ summary: got.summary, badges: got.badges, tablesShown: got.tablesShown }));
+    // The panel's own refresh injects text-spacing and the ops helper into
+    // B; no checker of the batch may be there.
+    const inB = await env.popup.evaluate(async (tabB) => {
+      const [r] = await chrome.scripting.executeScript({
+        target: { tabId: tabB },
+        func: () => Object.keys(globalThis.__a11yCheckers || {}),
+      });
+      return r.result;
+    }, tabB);
+    const batchFns = ['motion', 'focusWalker', 'formLabels', 'tables', 'cssPosition', 'targetSize', 'autoUpdate'];
+    check('[run-tab] no batch checker ran on tab B', !inB.some((n) => batchFns.includes(n)), JSON.stringify(inB));
+    await pageA.close();
+    await pageB.close();
+  }
+  await env.ctx.close();
 }
 
 // ============ #33: the headless runner (tools/headless-run/run.mjs) ============
