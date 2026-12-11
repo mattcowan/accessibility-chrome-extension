@@ -1922,9 +1922,180 @@ async function audioSections() {
   await env.ctx.close();
 }
 
+// Run history in chrome.storage.local (audit 2026-12-10, finding 6): the
+// slim stored shape, old full entries, pruning the oldest URLs near the
+// quota, a full store that pruning cannot help, and Clear history for all
+// URLs. Its own browser (fresh profile); it clears storage.local at the end.
+async function historySections() {
+  const env = await launch('no-user-gesture-required');
+  const run = () => clickAndWait(env, 'run-target-size', /^target-size: \d+ findings/);
+  const store = (tabId) =>
+    env.popup.evaluate(async (k) => (await chrome.storage.session.get(k))[k], `findings:${tabId}`);
+  const getLocal = (keys) => env.popup.evaluate(async (k) => chrome.storage.local.get(k), keys);
+  const bannerText = () =>
+    env.popup.evaluate(() => (document.getElementById('banner').hidden ? '' : document.getElementById('banner').textContent));
+  const SLIM_FIELDS = new Set(['wcag', 'severity', 'selector', 'snippet', 'details', 'url']);
+  // popup.js normUrl: origin + path + query (the hash dropped).
+  const normUrlE2E = (u) => {
+    const x = new URL(u);
+    return x.origin + x.pathname + x.search;
+  };
+
+  // ---- slim shape, an old full entry, resolved rows
+  {
+    const { page, tabId } = await openFixture(env, 'tiny-targets.html', 800);
+    const url = BASE + 'tiny-targets.html';
+    const key = `history:${url}:target-size`;
+    // An entry in the old full shape (no `at`), with a finding the page does not have.
+    await env.popup.evaluate(
+      ({ key, url }) =>
+        chrome.storage.local.set({
+          [key]: { findings: [{ tool: 'target-size', wcag: '2.5.8', severity: 'fail', selector: '#gone', snippet: '<button id="gone">', details: 'Old full entry.', url, timestamp: '2026-01-01T00:00:00.000Z', status: 'new' }] },
+        }),
+      { key, url }
+    );
+    await run();
+    let s = await store(tabId);
+    let tf = s.tools['target-size'];
+    const old = tf.resolved.find((f) => f.selector === '#gone');
+    check('[history] an old full entry still gives a resolved row', !!old && old.tool === 'target-size' && old.wcag === '2.5.8' && old.severity === 'fail' && old.snippet === '<button id="gone">' && old.details === 'Old full entry.' && old.url === url && old.status === 'resolved', JSON.stringify(tf.resolved));
+    let entry = (await getLocal(key))[key];
+    check('[history] the stored entry has a written-at time', typeof entry.at === 'number' && Math.abs(Date.now() - entry.at) < 120000, JSON.stringify(entry.at));
+    check('[history] the stored entry has the slim shape (no tool, timestamp, status, or url of the run)', entry.findings.length === tf.findings.length && entry.findings.length > 0 && entry.findings.every((f) => Object.keys(f).every((k) => SLIM_FIELDS.has(k)) && !('url' in f) && f.wcag && f.severity && f.selector), JSON.stringify(entry.findings[0]));
+    const fullBytes = JSON.stringify({ findings: tf.findings }).length;
+    const slimBytes = JSON.stringify(entry).length;
+    const n = tf.findings.length;
+    check(`[history] slim entry is smaller: ${fullBytes} → ${slimBytes} bytes for ${n} findings (${Math.round(fullBytes / n)} → ${Math.round(slimBytes / n)} per finding)`, slimBytes < fullBytes * 0.85, `${fullBytes} → ${slimBytes}`);
+
+    // A finding goes away: its resolved row comes from the slim entry.
+    const gone = tf.findings.find((f) => /spaced-button/.test(f.snippet));
+    await page.evaluate(() => document.querySelector('.spaced-button').remove());
+    await run();
+    s = await store(tabId);
+    tf = s.tools['target-size'];
+    const res = tf.resolved.find((f) => gone && f.selector === gone.selector);
+    check('[history] a finding that went away is a full resolved row from the slim entry', !!res && res.tool === 'target-size' && res.wcag === gone.wcag && res.severity === gone.severity && res.snippet === gone.snippet && res.details === gone.details && res.url === url && res.status === 'resolved' && !!res.timestamp, JSON.stringify(tf.resolved));
+    check('[history] the other findings read "existing" against the slim entry', tf.findings.length > 0 && tf.findings.every((f) => f.status === 'existing'), JSON.stringify(tf.findings.map((f) => f.status)));
+    const summary = await env.popup.evaluate(() => document.getElementById('report-summary').textContent);
+    check('[history] the report counts the resolved row', /\b1 resolved\./.test(summary), summary);
+    await page.close();
+  }
+
+  // ---- near the quota: the oldest URLs are pruned, the current URL is kept
+  {
+    const { page, tabId } = await openFixture(env, 'tiny-targets.html?q=prune', 800);
+    const url = BASE + 'tiny-targets.html?q=prune';
+    const B = 400000;
+    const info = await env.popup.evaluate(
+      async ({ url, B }) => {
+        await chrome.storage.local.clear();
+        const blob = (n) => ({ findings: [{ wcag: '1.1.1', severity: 'review', selector: '(page)', details: 'x'.repeat(n) }] });
+        const now = Date.now();
+        // The current URL's other tool, with no `at` (the oldest): never removed.
+        await chrome.storage.local.set({ [`history:${url}:motion`]: blob(B) });
+        for (let i = 0; i < 3; i++) await chrome.storage.local.set({ [`history:https://noat-${i}.example:8080/p:target-size`]: blob(B) });
+        for (let i = 0; i < 5; i++) {
+          const v = { ...blob(B / 2), at: 1000 + i };
+          await chrome.storage.local.set({ [`history:https://old-${i}.example/p?a=1:motion`]: v, [`history:https://old-${i}.example/p?a=1:target-size`]: v });
+        }
+        for (let i = 0; i < 16; i++) await chrome.storage.local.set({ [`history:https://new-${i}.example/:motion`]: { ...blob(B), at: now } });
+        await chrome.storage.local.set({ contrastChecks: { aa: true, aaa: false, apca: true } });
+        return { used: await chrome.storage.local.getBytesInUse(null), budget: Math.floor(chrome.storage.local.QUOTA_BYTES * 0.8) };
+      },
+      { url, B }
+    );
+    check('[history] the prune fixture fills storage past the budget', info.used > info.budget + 1.2e6, JSON.stringify(info));
+    await run();
+    const s = await store(tabId);
+    const tf = s && normUrlE2E(s.url) === url && s.tools['target-size'];
+    check('[history] near the quota the run still stores and shows its findings', !!tf && tf.findings.length > 0 && (await bannerText()) === '', `${JSON.stringify(s && s.url)} banner=${await bannerText()}`);
+    const after = await env.popup.evaluate(async () => ({
+      keys: Object.keys(await chrome.storage.local.get(null)),
+      used: await chrome.storage.local.getBytesInUse(null),
+    }));
+    const has = (k) => after.keys.includes(k);
+    check('[history] the current URL keeps its other tool and gets its new entry', has(`history:${url}:motion`) && has(`history:${url}:target-size`), JSON.stringify(after.keys.filter((k) => k.includes('q=prune'))));
+    check('[history] URLs with no written-at time are pruned first', [0, 1, 2].every((i) => !has(`history:https://noat-${i}.example:8080/p:target-size`)), JSON.stringify(after.keys.filter((k) => k.includes('noat'))));
+    const oldKept = [0, 1, 2, 3, 4].map((i) => has(`history:https://old-${i}.example/p?a=1:motion`));
+    const pairs = [0, 1, 2, 3, 4].every((i) => has(`history:https://old-${i}.example/p?a=1:motion`) === has(`history:https://old-${i}.example/p?a=1:target-size`));
+    check('[history] then the oldest URLs, with all their tool keys, in written-at order', !oldKept[0] && pairs && oldKept.every((k, i) => !k || oldKept.slice(i).every(Boolean)), JSON.stringify(oldKept));
+    check('[history] recently written URLs and settings are kept', [...Array(16).keys()].every((i) => has(`history:https://new-${i}.example/:motion`)) && has('contrastChecks'), JSON.stringify(after.keys.length));
+    check('[history] the store is under the budget after the prune', after.used <= info.budget, JSON.stringify({ used: after.used, budget: info.budget }));
+    await page.close();
+  }
+
+  // ---- storage full of other data: pruning cannot help, the run still shows findings
+  {
+    const { page, tabId } = await openFixture(env, 'tiny-targets.html?q=full', 800);
+    const url = BASE + 'tiny-targets.html?q=full';
+    await env.popup.evaluate(async () => {
+      await chrome.storage.local.clear();
+      let n = 0;
+      for (const size of [200000, 20000, 2000, 200, 20]) {
+        for (;;) {
+          try {
+            await chrome.storage.local.set({ [`filler-${n}`]: 'x'.repeat(size) });
+            n++;
+          } catch (e) {
+            if (!/quota/i.test(e.message)) throw e;
+            break;
+          }
+        }
+      }
+    });
+    await run();
+    const s = await store(tabId);
+    const tf = s && normUrlE2E(s.url) === url && s.tools['target-size'];
+    check('[history] with a full store the run still stores and shows its findings', !!tf && tf.findings.length > 0, JSON.stringify(s && s.url));
+    const b = await bannerText();
+    check('[history] with a full store the banner says the history was not saved', /history of this run was not saved/.test(b) && !/Checker failed/.test(b), b);
+    const key = `history:${url}:target-size`;
+    check('[history] with a full store no history entry is written', !(key in (await getLocal(key))), 'entry was written');
+    await page.close();
+  }
+
+  // ---- Clear history for all URLs removes history:* only
+  {
+    const { page } = await openFixture(env, 'tiny-targets.html', 300);
+    const settings = {
+      'tableClass:http://h/p': { 'http://h/p|table': 'data' },
+      contrastChecks: { aa: true, aaa: true, apca: false },
+      autoUpdateSeconds: 12,
+      batchSelection: { motion: false },
+    };
+    await env.popup.evaluate(async (settings) => {
+      await chrome.storage.local.clear();
+      await chrome.storage.local.set({
+        ...settings,
+        'history:http://h:8080/p:motion': { findings: [] },
+        'history:http://h:8080/p:target-size': { findings: [], at: 1 },
+        'history:https://other.example/:contrast': { findings: [] },
+      });
+    }, settings);
+    const named = await env.popup.getByRole('button', { name: 'Clear history for all URLs' }).count();
+    check('[history] Clear history for all URLs has its accessible name', named === 1, String(named));
+    await clickAndWait(env, 'clear-all-history', /^Cleared \d+ stored run/);
+    const after = await getLocal(null);
+    const status = await env.popup.evaluate(() => document.getElementById('status').textContent);
+    check('[history] Clear history for all URLs removes every history key', !Object.keys(after).some((k) => k.startsWith('history:')), JSON.stringify(Object.keys(after)));
+    check('[history] Clear history for all URLs keeps the settings keys', JSON.stringify(Object.fromEntries(Object.keys(settings).map((k) => [k, after[k]]))) === JSON.stringify(settings), JSON.stringify(after));
+    check('[history] Clear history for all URLs announces the count', /^Cleared 3 stored run\(s\) for 2 URL\(s\)\./.test(status), status);
+    const focus = await env.popup.evaluate(() => {
+      const b = document.getElementById('clear-all-history');
+      return { focused: document.activeElement === b, busy: b.getAttribute('aria-disabled'), disabled: b.disabled };
+    });
+    check('[history] Clear history for all URLs keeps focus and is not left busy', focus.focused && focus.busy === null && !focus.disabled, JSON.stringify(focus));
+    await page.close();
+  }
+
+  await env.popup.evaluate(() => chrome.storage.local.clear());
+  await env.ctx.close();
+}
+
 try {
   if (RUN_SILENT) {
     await silentSections();
+    await historySections();
     await cliSections();
   }
   if (RUN_AUDIO) await audioSections();

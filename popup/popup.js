@@ -288,6 +288,116 @@ async function getStore(target = tab) {
   return store;
 }
 
+// ---------------------------------------------------------------- run history
+//
+// chrome.storage.local `history:${normUrl}:${tool}` = {at, findings}: the last
+// finished run per URL and checker, for the run-over-run diff. `at` is the
+// write time (Date.now()); entries written before it existed have none and
+// count as the oldest. The quota is 10 MB (QUOTA_BYTES; no unlimitedStorage
+// permission), and a full store made the history write throw before the
+// findings were stored or drawn (audit 2026-12-10, finding 6).
+
+const HISTORY_PREFIX = 'history:';
+const isQuotaError = (e) => /quota/i.test(e && e.message ? e.message : String(e));
+const byteSize = (s) => new TextEncoder().encode(s).length;
+// Stored size as getBytesInUse counts it: key plus JSON value.
+const entryBytes = (key, value) => byteSize(key) + byteSize(JSON.stringify(value ?? null));
+// Prune the history only when a write would take the store past this.
+const historyBudget = () => Math.floor((chrome.storage.local.QUOTA_BYTES || 10485760) * 0.8);
+
+// The URL part of a history key. normUrl's output can hold colons
+// ("https://host:8080/"); tool names never do, so cut at the LAST colon.
+const historyUrlOf = (key) => key.slice(HISTORY_PREFIX.length, key.lastIndexOf(':'));
+
+// Every history key, without reading other values (getKeys is Chrome 130+).
+async function historyKeys() {
+  const keys = chrome.storage.local.getKeys
+    ? await chrome.storage.local.getKeys()
+    : Object.keys(await chrome.storage.local.get(null));
+  return keys.filter((k) => k.startsWith(HISTORY_PREFIX));
+}
+
+// A history entry keeps only what the diff (fingerprint: tool|wcag|selector)
+// and a resolved row (report count, CSV columns) need. tool is in the key,
+// timestamp and status are set again on read, and url is kept only when the
+// finding names another page than the run (Input watcher).
+function slimHistoryFinding(f, runUrl) {
+  const e = { wcag: f.wcag, severity: f.severity, selector: f.selector };
+  if (f.snippet) e.snippet = f.snippet;
+  if (f.details) e.details = f.details;
+  if (f.url && f.url !== runUrl) e.url = f.url;
+  return e;
+}
+
+// Reads slim entries and the older full ones alike.
+function fullHistoryFinding(e, tool, runUrl) {
+  return {
+    tool: e.tool || tool,
+    wcag: e.wcag,
+    severity: e.severity,
+    selector: e.selector,
+    snippet: e.snippet || '',
+    details: e.details || '',
+    url: e.url || runUrl,
+  };
+}
+
+// When the store plus `needed` bytes would pass the budget, remove the
+// history of the least recently written URLs (all their tool keys) until it
+// does not. keepUrl (the run's own URL) is never removed. Reads the history
+// only when over budget, so a normal run costs one getBytesInUse call.
+async function pruneHistory(needed, keepUrl) {
+  const budget = historyBudget();
+  let used = await chrome.storage.local.getBytesInUse(null);
+  if (used + needed <= budget) return;
+  const keys = await historyKeys();
+  const values = keys.length ? await chrome.storage.local.get(keys) : {};
+  const groups = new Map();
+  for (const k of keys) {
+    const u = historyUrlOf(k);
+    if (u === keepUrl) continue;
+    const g = groups.get(u) || { keys: [], at: 0, bytes: 0 };
+    g.keys.push(k);
+    g.at = Math.max(g.at, Number(values[k] && values[k].at) || 0);
+    g.bytes += entryBytes(k, values[k]);
+    groups.set(u, g);
+  }
+  const remove = [];
+  for (const g of [...groups.values()].sort((a, b) => a.at - b.at)) {
+    if (used + needed <= budget) break;
+    remove.push(...g.keys);
+    used -= g.bytes;
+  }
+  if (remove.length) await chrome.storage.local.remove(remove);
+}
+
+// Writes one history entry. A quota error is retried once after pruning;
+// if it fails again the run's history is skipped (returns false). Any other
+// error propagates.
+async function writeHistory(key, value, keepUrl, oldBytes) {
+  const needed = entryBytes(key, value) - oldBytes;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    await pruneHistory(needed, keepUrl);
+    try {
+      await chrome.storage.local.set({ [key]: value });
+      return true;
+    } catch (e) {
+      if (!isQuotaError(e)) throw e;
+    }
+  }
+  return false;
+}
+
+// The run's own result message replaces the status line right after the
+// store, so the note also goes in the banner, which stays until the next run.
+function historyNotSaved(tool) {
+  const text =
+    `${tool}: the findings are complete, but the history of this run was not saved. The extension storage is full, ` +
+    'and removing the history of other URLs did not make enough space. The next run cannot mark findings new, existing or resolved against this run.';
+  banner(text);
+  announce(text);
+}
+
 // final: false for an incremental update of a running tool (Error capture,
 // Input watcher). Status and "resolved" are still computed against the last
 // finished run, but the history is not overwritten, so a finding found seconds
@@ -304,15 +414,23 @@ async function storeToolFindings(tool, rawFindings, { final = true, target = tab
   const stamped = rawFindings.map((f) => ({ ...f, url: f.url || url, timestamp: now }));
 
   // Diff against the previous run for this URL+tool (survives restarts).
-  const histKey = `history:${normUrl(url)}:${tool}`;
+  const histUrl = normUrl(url);
+  const histKey = `${HISTORY_PREFIX}${histUrl}:${tool}`;
   const prev = (await chrome.storage.local.get(histKey))[histKey];
-  const prevMap = new Map((prev?.findings || []).map((f) => [fingerprint(f), f]));
+  const prevFindings = (prev?.findings || []).map((e) => fullHistoryFinding(e, tool, url));
+  const prevMap = new Map(prevFindings.map((f) => [fingerprint(f), f]));
   const currentSet = new Set(stamped.map(fingerprint));
   for (const f of stamped) f.status = prevMap.has(fingerprint(f)) ? 'existing' : 'new';
   const resolved = [...prevMap.values()]
     .filter((f) => !currentSet.has(fingerprint(f)))
     .map((f) => ({ ...f, status: 'resolved', timestamp: now }));
-  if (final) await chrome.storage.local.set({ [histKey]: { findings: stamped } });
+  // A full store must not cost the run its findings: a history write that
+  // fails on the quota is skipped, and the findings are still stored below.
+  if (final) {
+    const entry = { at: Date.now(), findings: stamped.map((f) => slimHistoryFinding(f, url)) };
+    const saved = await writeHistory(histKey, entry, histUrl, prev ? entryBytes(histKey, prev) : 0);
+    if (!saved) historyNotSaved(tool);
+  }
 
   const store = await getStore(t);
   store.url = url;
@@ -2251,11 +2369,30 @@ function wireReport() {
   });
 
   $('clear-history').addEventListener('click', async () => {
-    const prefix = `history:${normUrl(tab.url)}:`;
-    const all = await chrome.storage.local.get(null);
-    const keys = Object.keys(all).filter((k) => k.startsWith(prefix));
+    // Match the URL part exactly: a prefix test would also take "…/b:x" for "…/b".
+    const url = normUrl(tab.url);
+    const keys = (await historyKeys()).filter((k) => historyUrlOf(k) === url);
     if (keys.length) await chrome.storage.local.remove(keys);
     announce(`Cleared ${keys.length} stored run(s) for this URL.`);
+  });
+
+  // Removes every history:* key and nothing else (settings, table choices and
+  // contrast checks stay). No confirmation, as for Clear history for this URL.
+  $('clear-all-history').addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    if (isBusy(btn)) return;
+    setBusy(btn, true);
+    banner('');
+    try {
+      const keys = await historyKeys();
+      if (keys.length) await chrome.storage.local.remove(keys);
+      const urls = new Set(keys.map(historyUrlOf)).size;
+      announce(`Cleared ${keys.length} stored run(s) for ${urls} URL(s).`);
+    } catch (err) {
+      banner(`Could not clear the history: ${err && err.message ? err.message : err}`);
+    } finally {
+      setBusy(btn, false);
+    }
   });
 }
 

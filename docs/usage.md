@@ -43,6 +43,7 @@ Each checker row that can run in a batch has a checkbox. **Run selected** runs t
 - **Export CSV** writes an RFC 4180 file that Excel opens correctly. Two header lines give the URL of the run and the time of the export. The columns are: tool, wcag, severity, selector, snippet, details, url, timestamp, status.
 - **Run-over-run diff:** when you run a checker again, the report marks each finding `new` or `existing` and lists the `resolved` ones. The extension keeps this history per URL and checker, also after a browser restart.
 - **Clear all checkers** resets all in one click. It removes everything that the checkers put on the page and clears the tab's findings and the Tables list. Your data or layout table choices stay. **Clear overlays** and **Clear findings** reset one part only.
+- **Run history and storage:** the extension keeps the run history in Chrome's extension storage, which has a 10 MB limit. When a run would fill more than 80% of that limit, the extension first removes the history of the URLs that you ran checkers on least recently. It does not remove the history of the page that you test. If the storage is full for a different reason, the run still shows all its findings, and a message tells you that the history of that run was not saved. **Clear history for this URL** removes the history of the current page. **Clear history for all URLs** removes the history of all pages. Your settings and your table choices stay. These two buttons do not ask you to confirm.
 
 ## Side panel
 
