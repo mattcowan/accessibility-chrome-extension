@@ -83,7 +83,15 @@ bundler, no TypeScript**. Loaded unpacked from the repo root.
   `kind: 'keyboard'`: `execKeyboardAccess` first sends `clickListeners` (the SW reads
   `DOMDebugger.getEventListeners` depth −1/pierce and returns child-index paths, −1 =
   enter shadow root, top document only), then runs the checker allFrames with
-  `{listenerPaths}`. Listeners on html/body are ignored (delegation), and so is a
+  `{listenerPaths}`. The SW's path function (`PATH_FN`) runs in a CDP isolated world
+  of the top frame, not the page's main world, so a page that replaces `parentNode`,
+  `children` or `Array.prototype` methods cannot change the paths (audit 2026-12-10
+  #8, `test-pages/hostile-dom.html`). `getEventListeners` itself still gets the
+  MAIN-world `document` (`document` is unforgeable, so no page code runs): on
+  Chromium 149 it returns the listeners of every world whichever world the document
+  object is from, but the main world does not depend on that. Listener nodes in a
+  same-origin iframe resolve into the top frame's world and `PATH_FN` returns null
+  for them. Listeners on html/body are ignored (delegation), and so is a
   candidate whose ONLY signal is a listener when it holds a tabbable element (React
   17+ root, jQuery containers — decided 2026-10-07; cursor/onclick/role still report
   cards). If the SW call
@@ -120,7 +128,10 @@ bundler, no TypeScript**. Loaded unpacked from the repo root.
   checker's `hooked` result separates "no recorder" from "nothing recorded" — the
   popup warns instead of showing a silent empty pass), then dispatches one `__a11y-audio-rec` per record ON the
   media element (the event target crosses worlds; the detail is a JSON string, since
-  only primitives cross).
+  only primitives cross). The page can answer `__a11y-audio-query` itself (a fake
+  sentinel, or `user: true` records that make the checker skip a media element):
+  the checker trusts the page, a known limitation (docs/limitations.md) — the hook
+  must run in the main world to see `new Audio().play()` on detached elements.
 - `checkers/auto-update.js` (2.2.2 / TT 2.C and 4.1.2 / TT 2.D, registry
   `kind: 'auto-update'`, top frame only, watch-only) — `{action: start|collect|
   status}`. `start` installs a MutationObserver (text, child list, and `class`/
@@ -197,8 +208,9 @@ bundler, no TypeScript**. Loaded unpacked from the repo root.
   (PR #28 review: a bulk-select group past the cap read as "not in a table" → fail).
 - `checkers/tables.js` (1.3.1 / TT section 14, registry `kind: 'tables'`, allFrames,
   batchable) — `{action: scan|show|hide|status|headers}`. `execTables` first sends
-  `tableAX` (Chrome's role per top-document table), then calls the checker with
-  `{axTables, axError, overrides}`. The guess (data/layout/unsure) is a weighted score
+  `tableAX` (Chrome's role per top-document table; the table list and the paths are
+  made in the same CDP isolated world as the click listeners'), then calls the
+  checker with `{axTables, axError, overrides}`. The guess (data/layout/unsure) is a weighted score
   of markup, visual and Chrome signs (`role=presentation` → layout and an ARIA table
   role → data, before scoring). The tester's choice lives in `chrome.storage.local`
   `tableClass:${normUrl}` = `{"${page}|${selector}": 'data'|'layout'}` (page = the
@@ -615,7 +627,8 @@ bundler, no TypeScript**. Loaded unpacked from the repo root.
   (borders alone flip it to `table`); `role="presentation"` plus `aria-label` is
   ignored (→ `table`); `display:block` keeps `table`. `Accessibility.getPartialAXTree
   ({objectId, fetchRelatives:false})` works with no `Accessibility.enable` or
-  `DOM.getDocument` first.
+  `DOM.getDocument` first, and with an objectId from a CDP isolated world
+  (`Page.createIsolatedWorld`; verified 2026-12-11, Chromium 149).
 - Newer CDP values (`reducedContrast`, `inverted-colors`,
   `prefers-reduced-transparency`) are capability-probed on first attach and their UI
   hidden if rejected — keep the probe when adding features.

@@ -310,8 +310,46 @@ const LISTENER_GROUP = 'a11y-click-listeners';
 // read before that point would be resolved against the new page.
 const NODE_GONE = /No node with given id|Could not find (node|object) with given id/i;
 
-// Runs in the page's main world with `this` = the element. No page code is
-// called, and no gesture is passed (Runtime.callFunctionOn defaults to none).
+// --- A CDP isolated world for the helpers below (audit 2026-12-10, #8) -----
+// PATH_FN and TABLE_LIST_EXPR read the DOM with parentNode, children,
+// querySelectorAll, getAttribute and Array methods. In the page's main world
+// the page can replace all of them, and so change or hide the paths and the
+// table list (test-pages/hostile-dom.html does). An isolated world has its
+// own DOM wrappers and prototypes, so they run there. No universal access is
+// granted. Verified 2026-12-11 on Chromium 149 through chrome.debugger:
+// - Page.getFrameTree and Page.createIsolatedWorld need no Page.enable;
+//   Runtime.evaluate {contextId} and DOM.resolveNode {executionContextId}
+//   need no Runtime.enable or DOM.enable.
+// - createIsolatedWorld with the same name in the same document returns the
+//   SAME context (20 calls gave one id and one executionContextCreated; the
+//   globals are shared), so a call per read adds nothing. A navigation
+//   destroys the world: a later call with its id fails with "Cannot find
+//   context with specified id", and DOM.resolveNode with "Node with given id
+//   does not belong to the document". Neither is NODE_GONE, so a read that
+//   spans a navigation fails as a whole.
+// - DOM.resolveNode puts a listener node of a same-origin iframe into the top
+//   frame's world too; PATH_FN returns null for it (its walk ends at the
+//   iframe's document), so frame nodes are still skipped.
+// - Runtime.releaseObjectGroup also releases objects made in this world.
+const HELPER_WORLD = 'a11y-modes-cdp-helpers';
+
+// The TOP frame's world only: both helpers read the top document, and nodes
+// in iframes are skipped (see PATH_FN). A read that lands during a navigation
+// can fail here or in a later call ("Cannot find context"); that is intended,
+// and the read then reports ok:false instead of a partial list.
+async function helperContext(tabId) {
+  const { frameTree } = await sendCommand(tabId, 'Page.getFrameTree');
+  const { executionContextId } = await sendCommand(tabId, 'Page.createIsolatedWorld', {
+    frameId: frameTree.frame.id,
+    worldName: HELPER_WORLD,
+  });
+  return executionContextId;
+}
+
+// Runs in the helper isolated world (above) with `this` = the element, so
+// the page's replaced getters, methods and Array.prototype are not used. No
+// page code is called, and no gesture is passed (Runtime.callFunctionOn
+// defaults to none).
 const PATH_FN = `function () {
   if (window !== window.top) return null;
   const path = [];
@@ -335,6 +373,14 @@ const PATH_FN = `function () {
 
 export async function clickListenerPaths(tabId) {
   try {
+    const contextId = await helperContext(tabId);
+    // The document for getEventListeners stays in the MAIN world. Evaluating
+    // `document` runs no page code (it is unforgeable). On Chromium 149 the
+    // call returns the listeners of every world whichever world the document
+    // object is from (an isolated-world document gave the page's listeners,
+    // and a main-world one gave a listener added from an isolated world), but
+    // the main world does not depend on that: if Blink ever filters by the
+    // object's world, the page's own listeners are the ones kept.
     const { result: doc } = await sendCommand(tabId, 'Runtime.evaluate', {
       expression: 'document',
       objectGroup: LISTENER_GROUP,
@@ -355,6 +401,7 @@ export async function clickListenerPaths(tabId) {
         const { object } = await sendCommand(tabId, 'DOM.resolveNode', {
           backendNodeId,
           objectGroup: LISTENER_GROUP,
+          executionContextId: contextId,
         });
         const { result } = await sendCommand(tabId, 'Runtime.callFunctionOn', {
           objectId: object.objectId,
@@ -403,9 +450,14 @@ const TABLE_LIST_EXPR = `(() => {
 
 export async function tableRoles(tabId) {
   try {
+    // The list, its elements and PATH_FN all live in the helper isolated
+    // world. Accessibility.getPartialAXTree accepts an isolated-world objectId
+    // (verified 2026-12-11, Chromium 149: table and LayoutTable as expected).
+    const contextId = await helperContext(tabId);
     const { result: list } = await sendCommand(tabId, 'Runtime.evaluate', {
       expression: TABLE_LIST_EXPR,
       objectGroup: TABLE_GROUP,
+      contextId,
     });
     const { result: props } = await sendCommand(tabId, 'Runtime.getProperties', {
       objectId: list.objectId,

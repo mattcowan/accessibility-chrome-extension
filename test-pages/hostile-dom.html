@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Hostile DOM (CDP helpers in an isolated world)</title>
+  <script>
+    // This page attacks the extension's CDP helpers. The service worker reads
+    // click listeners (Keyboard access) and Chrome's table roles (Tables)
+    // with small functions that it runs in the page through CDP. If those
+    // functions ran in the page's main world, the replacements below would
+    // change their results: every path would be null and no table would be
+    // found. They run in a CDP isolated world, which has its own copies of
+    // these prototypes, so the results must be the same as on a normal page.
+    // The replacements are installed before the body is parsed, and again
+    // after the load event.
+    (function () {
+      function hostile() {
+        const empty = () => [];
+        const define = (proto, name, get) => {
+          try {
+            Object.defineProperty(proto, name, { get: get, configurable: true });
+          } catch (e) {
+            // A property that cannot be replaced is left as it is.
+          }
+        };
+        define(Node.prototype, 'parentNode', () => null);
+        define(Element.prototype, 'children', empty);
+        define(Document.prototype, 'children', empty);
+        define(DocumentFragment.prototype, 'children', empty);
+        define(ShadowRoot.prototype, 'host', () => null);
+        define(Element.prototype, 'tagName', () => 'SPOOFED');
+        define(Element.prototype, 'shadowRoot', () => null);
+        Element.prototype.querySelectorAll = empty;
+        Document.prototype.querySelectorAll = empty;
+        DocumentFragment.prototype.querySelectorAll = empty;
+        Element.prototype.getAttribute = () => 'presentation';
+        Array.prototype.unshift = function () { return this.length; };
+        Array.prototype.includes = () => false;
+        document.documentElement.dataset.hostile = String(Number(document.documentElement.dataset.hostile || 0) + 1);
+      }
+      hostile();
+      window.addEventListener('load', hostile);
+    })();
+  </script>
+  <style>
+    body {
+      font-family: system-ui, sans-serif;
+      max-width: 800px;
+      margin: 2rem auto;
+      padding: 1rem;
+      line-height: 1.6;
+      color: #333;
+    }
+    h1 { color: #0066cc; }
+    .test-section {
+      margin: 1.5rem 0;
+      padding: 1rem;
+      border: 1px solid #ddd;
+      background: #f9f9f9;
+    }
+    .test-section h2 { margin-top: 0; font-size: 1rem; }
+    table { border-collapse: collapse; margin: 0.5rem 0; }
+    th, td { padding: 0.2rem 0.6rem; text-align: left; vertical-align: top; }
+    .bordered th, .bordered td { border: 1px solid #999; }
+  </style>
+</head>
+<body>
+  <h1>Hostile DOM</h1>
+  <p>
+    Fixture for the CDP helpers of the Keyboard access scan (WCAG 2.1.1, TT 4.A) and the Tables checker
+    (WCAG 1.3.1, TT section 14). A script in the head of this page replaces DOM getters and methods
+    (<code>parentNode</code>, <code>children</code>, <code>host</code>, <code>tagName</code>,
+    <code>shadowRoot</code>, <code>querySelectorAll</code>, <code>getAttribute</code>) and
+    <code>Array.prototype.unshift</code> / <code>includes</code> in the main world, before and after load.
+    The results must be the same as on a normal page: the helpers run in a CDP isolated world.
+  </p>
+  <p>
+    <code>data-expect</code> is the severity of the element's finding (Keyboard access for the div,
+    Tables for the tables). <code>data-expect-chrome</code> is the table's role in Chrome's
+    accessibility tree.
+  </p>
+
+  <div class="test-section">
+    <h2>(a) div with only a script click listener (no cursor, no role)</h2>
+    <div id="hostile-listener" data-expect="review">Show more</div>
+  </div>
+
+  <div class="test-section">
+    <h2>(b) span with only a script click listener, in an open shadow root</h2>
+    <div id="hostile-host"></div>
+  </div>
+
+  <div class="test-section">
+    <h2>(c) Data table: th with scope="col", cell borders</h2>
+    <table id="hostile-data" class="bordered" data-expect="pass" data-expect-class="data" data-expect-chrome="table">
+      <tr><th scope="col">Name</th><th scope="col">Age</th><th scope="col">City</th></tr>
+      <tr><td>Ann</td><td>30</td><td>Oslo</td></tr>
+      <tr><td>Bob</td><td>40</td><td>Rome</td></tr>
+    </table>
+  </div>
+
+  <div class="test-section">
+    <h2>(d) Layout table: one row, navigation and an article</h2>
+    <table id="hostile-layout" data-expect="pass" data-expect-class="layout" data-expect-chrome="LayoutTable">
+      <tr>
+        <td>
+          <ul><li><a href="#a">Home</a></li><li><a href="#b">News</a></li></ul>
+        </td>
+        <td>
+          <h3>Welcome</h3>
+          <p>This column holds the main content of the page. Old sites used tables like this to place a sidebar next to the content.</p>
+        </td>
+      </tr>
+    </table>
+  </div>
+
+  <div class="test-section">
+    <h2>(e) Same-origin iframe with a click listener</h2>
+    <p>
+      CDP also returns listeners inside same-origin frames. The helper skips them (it reads the
+      top document only), and the read must not fail: Keyboard access shows no "(page)" note.
+    </p>
+    <iframe id="hostile-frame" title="Embedded list" style="width: 100%; height: 60px; border: 1px solid #999;"
+      srcdoc="<!DOCTYPE html><html lang='en'><body style='font-family:system-ui;margin:8px'><div id='frame-listener'>Frame item</div><script>document.getElementById('frame-listener').addEventListener('click', function () {});</script></body></html>"></iframe>
+  </div>
+
+  <script>
+    // getElementById, addEventListener, attachShadow and innerHTML are not
+    // replaced, so this setup works.
+    document.getElementById('hostile-listener').addEventListener('click', (e) => {
+      e.currentTarget.textContent = 'Showing more';
+    });
+    const root = document.getElementById('hostile-host').attachShadow({ mode: 'open' });
+    root.innerHTML = '<span id="hostile-shadow-listener">Open the shadow panel</span>';
+    root.getElementById('hostile-shadow-listener').addEventListener('click', (e) => {
+      e.currentTarget.textContent = 'Shadow panel open';
+    });
+  </script>
+</body>
+</html>
