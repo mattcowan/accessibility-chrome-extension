@@ -1771,7 +1771,7 @@ async function securitySections() {
 
   // The live-region log export: a message that starts with "=" gets a
   // leading apostrophe, so a spreadsheet shows it as text.
-  const { page } = await openFixture(env, 'security.html', 500);
+  const { page, tabId } = await openFixture(env, 'security.html', 500);
   await clickAndWait(env, 'toggle-live-regions', /^live-regions: monitoring/);
   await page.click('#sec-announce');
   await sleep(500);
@@ -1783,6 +1783,41 @@ async function securitySections() {
   check('[security] the live-region log export has the message', /HYPERLINK/.test(csv), csv.slice(0, 300));
   check('[security] the exported message cell starts with an apostrophe, not =', /,"'=HYPERLINK/.test(csv) && !/(^|,)"?=/m.test(csv), csv.slice(0, 400));
   await clickAndWait(env, 'toggle-live-regions', /^live-regions: monitor stopped/);
+
+  // CSS positioning names the control in a bar pinned to the bottom; a
+  // field's value must not be that name (the details go to history and CSV).
+  await clickAndWait(env, 'run-css-position', /^css-position: \d+ findings/);
+  const cp = await storedFindings(env, tabId, 'css-position');
+  const pinned = cp.find((x) => x.selector === '#sec-pinned');
+  check('[security] CSS positioning reports the pinned bar without the field\'s value',
+    !!pinned && pinned.severity === 'review' && !JSON.stringify(cp).includes('PINNED-SECRET'), JSON.stringify(pinned));
+
+  // snippet() on the cases the fixture does not report: an empty value stays
+  // as it is, a hidden token and an image input's value are masked, a button
+  // keeps its label.
+  const snips = await env.popup.evaluate(async (tabId) => {
+    await chrome.scripting.executeScript({ target: { tabId }, files: ['checkers/lib/selector.js', 'checkers/lib/findings.js'] });
+    const [r] = await chrome.scripting.executeScript({
+      target: { tabId },
+      func: () => {
+        const make = (html) => {
+          const t = document.createElement('template');
+          t.innerHTML = html;
+          return globalThis.__a11yFindings.snippet(t.content.firstElementChild);
+        };
+        return {
+          empty: make('<input id="e" value="">'),
+          hidden: make('<input type="hidden" name="csrf" value="tok-123">'),
+          image: make('<input type="image" src="x.png" value="img-456">'),
+          button: make('<input type="BUTTON" value="Go">'),
+        };
+      },
+    });
+    return r.result;
+  }, tabId);
+  check('[security] snippet(): an empty value stays, a hidden token and an image value are masked, a button keeps its label',
+    /value=""/.test(snips.empty) && /value="•••"/.test(snips.hidden) && !/tok-123/.test(snips.hidden) &&
+      /value="•••"/.test(snips.image) && /value="Go"/.test(snips.button), JSON.stringify(snips));
   await page.close();
   await env.ctx.close();
 

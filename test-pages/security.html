@@ -47,7 +47,17 @@
     </p>
     <button type="button" id="sec-announce">Announce</button>
     <div id="sec-log" role="log" aria-live="polite"></div>
+
+    <h2>A field in a bar pinned to the bottom</h2>
+    <p>
+      CSS positioning reports a bar pinned to the bottom of the window that holds a control, and names the
+      control in its details. A field's value must not be that name.
+    </p>
   </main>
+  <div id="sec-pinned" style="position: fixed; bottom: 0; left: 0; right: 0; padding: 8px; background: #eee;">
+    <label for="sec-pinned-field">Coupon code</label>
+    <input id="sec-pinned-field" type="text" value="PINNED-SECRET-42" style="width: 200px; height: 32px;">
+  </div>
 
   <script>
     document.getElementById('sec-announce').addEventListener('click', () => {

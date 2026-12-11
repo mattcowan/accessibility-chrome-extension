@@ -21,7 +21,9 @@ export const COLUMNS = [
 // selector, if a page replaces the scanner's in-page helper), so a page could
 // put a formula in the tester's export. Such a cell gets a leading
 // apostrophe, which a spreadsheet shows as text (OWASP "CSV injection").
-// Keep the two csv.js siblings' field() the same.
+// Text that only looks like a number ("-3 items", "+1") gets the apostrophe
+// too, and some spreadsheets show it: that is deliberate (no cell is safe to
+// guess). Keep the two csv.js siblings' field() the same.
 function field(value) {
   let s = value == null ? '' : String(value);
   if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`;
