@@ -8,7 +8,11 @@
 //   node tools/e2e/verify.mjs          all but the audio sections, muted
 //   node tools/e2e/verify.mjs --audio  only the audio sections (plays sound)
 //   node tools/e2e/verify.mjs --all    both
-// Prints PASS/FAIL per check and "N/M passed"; exits 1 on any failure.
+//   --only <id>[,<id>...]              only these sections (ids: SECTIONS below)
+//   --headed                           open the browser windows (hands off: a
+//                                      real click or key press breaks checks)
+// Prints PASS/FAIL per check as it goes, then the failures again and
+// "N/M passed"; exits 1 on any failure, 2 on a wrong option.
 //
 // Coverage today: motion 2.2.2 / TT 2.B mechanisms, the audio checker
 // (1.4.2 / TT 2.A) under allowed and blocked autoplay, Reload and record
@@ -29,7 +33,10 @@
 //
 // How it works (see CLAUDE.md "Verify changes" for the gotchas):
 // - The extension is staged to a temp folder with host_permissions added, so
-//   chrome.scripting works without an activeTab click.
+//   chrome.scripting works without an activeTab click. Each run has its own
+//   folder, so runs from two worktrees can go at the same time.
+// - Each section launches its own browser and does not depend on another
+//   section. An error in one is a failed check, and the next one still runs.
 // - test-pages/ is served over a local HTTP server (extensions cannot inject
 //   into file:// pages).
 // - Autoplay behavior is set per browser launch with --autoplay-policy.
@@ -51,9 +58,44 @@ const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '.
 const require = createRequire(path.join(REPO, 'tools', 'keyboard-trap-scan', 'x.js'));
 const { chromium } = require('playwright');
 
+// ---- options
+// The audio checker sections play real sound, so they run only on request:
+//   (no flag)  every section except the audio ones; all browsers muted
+//   --audio    only the audio sections, with sound
+//   --all      both
+// A wrong option stops the run: a misspelled --only must not run everything.
+function usageError(message) {
+  console.error(`${message}\nOptions: --audio | --all | --only <id>[,<id>...], --headed`);
+  process.exit(2);
+}
+const opts = { audio: false, all: false, headed: false, only: null };
+for (let i = 2; i < process.argv.length; i++) {
+  const [name, inline] = process.argv[i].split(/=(.*)/s);
+  if (name === '--only') {
+    const value = inline ?? process.argv[++i];
+    opts.only = (value || '').split(',').map((s) => s.trim()).filter(Boolean);
+    if (!opts.only.length || value.startsWith('--')) usageError('--only needs at least one section id.');
+  } else if (['--audio', '--all', '--headed'].includes(process.argv[i])) {
+    opts[name.slice(2)] = true;
+  } else {
+    usageError(`Unknown option: ${process.argv[i]}`);
+  }
+}
+if (opts.only && (opts.audio || opts.all)) usageError('--only does not go with --audio or --all.');
+
+// ---- one temp folder per run: the staged extension and the browser profiles
+const RUN_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'a11y-e2e-'));
+process.on('exit', () => {
+  try {
+    // The retries are for Windows, which can hold a file lock for a moment.
+    fs.rmSync(RUN_DIR, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  } catch {
+    // Still locked; the OS temp cleanup gets it.
+  }
+});
+
 // ---- stage the extension with host_permissions (no activeTab gesture in E2E)
-const STAGE = path.join(os.tmpdir(), 'a11y-modes-e2e-stage');
-fs.rmSync(STAGE, { recursive: true, force: true });
+const STAGE = path.join(RUN_DIR, 'extension');
 for (const dir of ['background', 'checkers', 'popup', 'icons']) {
   fs.cpSync(path.join(REPO, dir), path.join(STAGE, dir), { recursive: true });
 }
@@ -75,36 +117,44 @@ const BASE = `http://127.0.0.1:${server.address().port}/`;
 
 let pass = 0;
 let fail = 0;
-const results = [];
+const failures = [];
+// Printed at once, so a run that hangs shows how far it got.
 function check(name, ok, info = '') {
-  (ok ? pass++ : fail++);
-  results.push(`${ok ? 'PASS' : 'FAIL'}  ${name}${ok ? '' : `  -- ${info}`}`);
+  const line = `${ok ? 'PASS' : 'FAIL'}  ${name}${ok ? '' : `  -- ${info}`}`;
+  if (ok) {
+    pass++;
+  } else {
+    fail++;
+    failures.push(line);
+  }
+  console.log(line);
 }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-
-// The audio checker sections play real sound, so they run only on request:
-//   (no flag)  every section except the audio ones; all browsers muted
-//   --audio    only the audio sections, with sound
-//   --all      both
-const ARGS = new Set(process.argv.slice(2));
-const RUN_AUDIO = ARGS.has('--audio') || ARGS.has('--all');
-const RUN_SILENT = !ARGS.has('--audio');
 
 // sound: false adds --mute-audio (Chromium mutes all output; autoplay policy
 // and the media elements' own state are unchanged, so the #15 play() probe
 // still sees NotAllowedError).
+// Headless needs the full Chromium (channel): the default headless shell loads
+// no extensions. Playwright's headless mode hides scrollbars, which gives the
+// page about 15 px more width and changes the Reflow results, so that flag is
+// dropped, as in tools/headless-run/run.mjs. It also mutes audio, so the
+// sections with sound always open a window.
+const openContexts = new Set();
 async function launch(policy, { panel = false, sound = false } = {}) {
-  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'a11y-e2e-'));
+  const mode = opts.headed || sound
+    ? { headless: false }
+    : { headless: true, channel: 'chromium', ignoreDefaultArgs: ['--hide-scrollbars'] };
+  const profile = fs.mkdtempSync(path.join(RUN_DIR, 'profile-'));
   // Throwaway profile: delete it when the browser closes.
   const removeProfile = () => {
     try {
       fs.rmSync(profile, { recursive: true, force: true });
     } catch {
-      // Windows can still hold a file lock for a moment; the OS temp cleanup gets it.
+      // Windows can still hold a file lock for a moment; the exit handler gets it.
     }
   };
   const ctx = await chromium.launchPersistentContext(profile, {
-    headless: false,
+    ...mode,
     args: [
       `--disable-extensions-except=${STAGE}`,
       `--load-extension=${STAGE}`,
@@ -112,7 +162,11 @@ async function launch(policy, { panel = false, sound = false } = {}) {
       ...(sound ? [] : ['--mute-audio']),
     ],
   });
-  ctx.on('close', removeProfile);
+  openContexts.add(ctx);
+  ctx.on('close', () => {
+    openContexts.delete(ctx);
+    removeProfile();
+  });
   let [sw] = ctx.serviceWorkers();
   if (!sw) sw = await ctx.waitForEvent('serviceworker');
   const id = new URL(sw.url()).host;
@@ -171,6 +225,22 @@ async function clickAndWait(env, buttonId, doneRe, timeout = 60000) {
     doneRe.source,
     { timeout }
   );
+  // A handler can announce its result and still be busy for a moment. The
+  // popup ignores a click on a busy button, so do not go on before it is free.
+  await env.popup.waitForFunction((s) => document.querySelector(s)?.getAttribute('aria-disabled') !== 'true', `#${buttonId}`, { timeout });
+}
+
+// Reads until `ok(value)`, or until the timeout, and gives the last value.
+// For what a page reports to the popup later: a moment on a quiet machine,
+// seconds on a busy one. The checks after it decide, so a timeout is a FAIL.
+async function readUntil(read, ok, timeout = 20000) {
+  const end = Date.now() + timeout;
+  let value = await read();
+  while (!ok(value) && Date.now() < end) {
+    await sleep(200);
+    value = await read();
+  }
+  return value;
 }
 
 async function storedFindings(env, tabId, tool) {
@@ -210,10 +280,9 @@ async function assertPage(env, label, file, { tool, buttonId, attr, wcag, only, 
   return findings;
 }
 
-// Everything that needs no audible output. Browsers launch muted.
-async function silentSections() {
-  // ======================= motion (autoplay allowed) =======================
-  let env = await launch('no-user-gesture-required');
+// ======================= motion (autoplay allowed) =======================
+async function motionSection() {
+  const env = await launch('no-user-gesture-required');
 
   // #3 — motion 2.B mechanisms (videos only; other motion.html cases depend on RM emulation).
   for (const file of ['motion.html', 'video-pause-controls.html', 'video-pause-all.html']) {
@@ -231,9 +300,11 @@ async function silentSections() {
   }
 
   await env.ctx.close();
+}
 
-  // ======================= #15 (autoplay blocked) =======================
-  env = await launch('document-user-activation-required');
+// ======================= #15 (autoplay blocked) =======================
+async function activationSection() {
+  const env = await launch('document-user-activation-required');
   // #15: no checker path gives the page user activation. Each step is a real
   // click on the popup (so the popup has transient activation when it sends
   // the exec message); the page is probed from the SW, which has no gesture.
@@ -288,8 +359,10 @@ async function silentSections() {
     await page.close();
   }
   await env.ctx.close();
+}
 
-  // ============ #11 / #14: auto-update (2.2.2 / TT 2.C, 4.1.2 / TT 2.D) ============
+// ============ #11 / #14: auto-update (2.2.2 / TT 2.C, 4.1.2 / TT 2.D) ============
+async function autoUpdateSection() {
   // Wait for the page's own watch marker, not a fixed sleep: the time from
   // the Run click to the watch start varies with machine load (fixed 500-
   // 800 ms sleeps failed at random on 2026-10-15). true = the marker came.
@@ -297,7 +370,7 @@ async function silentSections() {
     page
       .waitForFunction((v) => document.documentElement.dataset.a11yAutoUpdate === v, value, { timeout })
       .then(() => true, () => false);
-  env = await launch('no-user-gesture-required');
+  const env = await launch('no-user-gesture-required');
   {
     // Watch-time field: whole seconds; empty, zero, negative and non-numeric
     // use the default (10). A number input reads 'abc' as ''.
@@ -319,7 +392,7 @@ async function silentSections() {
     const { page, tabId } = await openFixture(env, 'auto-update.html', 500);
     // The popup fills the field after its start-up refresh, so wait for it.
     await env.popup
-      .waitForFunction(() => document.getElementById('auto-update-seconds').value === '6', null, { timeout: 5000 })
+      .waitForFunction(() => document.getElementById('auto-update-seconds').value === '6', null, { timeout: 20000 })
       .catch(() => {});
     const kept = await env.popup.evaluate(() => document.getElementById('auto-update-seconds').value);
     check('[auto-update] watch time is kept across popup reloads', kept === '6', kept);
@@ -504,9 +577,11 @@ async function silentSections() {
     await page.close();
   }
   await env.ctx.close();
+}
 
-  // ============ #20: keyboard access scan (2.1.1 / TT 4.A) + focus locator ============
-  env = await launch('no-user-gesture-required');
+// ============ #20: keyboard access scan (2.1.1 / TT 4.A) + focus locator ============
+async function keyboardSection() {
+  const env = await launch('no-user-gesture-required');
   {
     const { page, tabId } = await openFixture(env, 'keyboard-access.html', 800);
     await env.popup.evaluate(async (k) => chrome.storage.session.remove(k), `findings:${tabId}`);
@@ -703,7 +778,7 @@ async function silentSections() {
 
     // The popup re-syncs its button label from the page marker.
     await env.popup.reload();
-    await env.popup.waitForFunction(() => document.getElementById('toggle-focus-locator').textContent === 'Stop locator', null, { timeout: 5000 }).catch(() => {});
+    await env.popup.waitForFunction(() => document.getElementById('toggle-focus-locator').textContent === 'Stop locator', null, { timeout: 20000 }).catch(() => {});
     const label = await env.popup.evaluate(() => document.getElementById('toggle-focus-locator').textContent);
     check('[locator] reopened popup shows "Stop locator"', label === 'Stop locator', label);
 
@@ -736,9 +811,11 @@ async function silentSections() {
     await page.close();
   }
   await env.ctx.close();
+}
 
-  // ============ #24: form labels (1.3.1 / TT 5.C) ============
-  env = await launch('no-user-gesture-required');
+// ============ #24: form labels (1.3.1 / TT 5.C) ============
+async function formLabelsSection() {
+  const env = await launch('no-user-gesture-required');
   {
     const f = await assertPage(env, '[form-labels]', 'form-labels.html', {
       tool: 'form-labels', buttonId: 'run-form-labels', wcag: '1.3.1', waitMs: 500,
@@ -763,12 +840,16 @@ async function silentSections() {
     check('[batch] Run selected runs the form labels checker', severityFor(bf, '#contact-email', '1.3.1') === 'fail', JSON.stringify(bf.map((x) => [x.severity, x.selector])));
     await page.close();
   }
+  await env.ctx.close();
+}
 
-  // ============ #27: tables (1.3.1 / TT section 14) ============
-  // data-expect = the table's finding with the tool's guess;
-  // data-expect-class = the guess; data-expect-chrome = Chrome's role;
-  // data-expect-confirmed-data / -layout = the finding after the tester's
-  // choice; data-expect-headers = a cell's headers ("|"-joined, any order).
+// ============ #27: tables (1.3.1 / TT section 14) ============
+// data-expect = the table's finding with the tool's guess;
+// data-expect-class = the guess; data-expect-chrome = Chrome's role;
+// data-expect-confirmed-data / -layout = the finding after the tester's
+// choice; data-expect-headers = a cell's headers ("|"-joined, any order).
+async function tablesSection() {
+  const env = await launch('no-user-gesture-required');
   {
     const { page, tabId } = await openFixture(env, 'tables.html', 800);
     await env.popup.evaluate(async () => {
@@ -920,13 +1001,17 @@ async function silentSections() {
     });
     await page.close();
   }
+  await env.ctx.close();
+}
 
-  // ============ CDP helpers in an isolated world (audit 2026-12-10, finding 8) ============
-  // hostile-dom.html replaces parentNode, children, host, tagName, shadowRoot,
-  // querySelectorAll, getAttribute and Array.prototype.unshift / includes in
-  // the main world. The SW's listener-path and table-list helpers run in a CDP
-  // isolated world, so Keyboard access still finds the click-listener elements
-  // and Tables still gets Chrome's role for each table.
+// ============ CDP helpers in an isolated world (audit 2026-12-10, finding 8) ============
+// hostile-dom.html replaces parentNode, children, host, tagName, shadowRoot,
+// querySelectorAll, getAttribute and Array.prototype.unshift / includes in
+// the main world. The SW's listener-path and table-list helpers run in a CDP
+// isolated world, so Keyboard access still finds the click-listener elements
+// and Tables still gets Chrome's role for each table.
+async function cdpIsolatedSection() {
+  const env = await launch('no-user-gesture-required');
   {
     const { page, tabId } = await openFixture(env, 'hostile-dom.html', 800);
     await env.popup.evaluate(async (k) => chrome.storage.session.remove(k), `findings:${tabId}`);
@@ -973,9 +1058,13 @@ async function silentSections() {
     check('[hostile-dom] the debugger is detached after the reads', !dbgState || !dbgState.attached, JSON.stringify(dbgState));
     await page.close();
   }
+  await env.ctx.close();
+}
 
-  // ============ #29: CSS positioning (1.3.2 / TT 15.B) ============
-  // data-expect = review (shows out of reading order) or pass (no finding).
+// ============ #29: CSS positioning (1.3.2 / TT 15.B) ============
+// data-expect = review (shows out of reading order) or pass (no finding).
+async function cssPositionSection() {
+  const env = await launch('no-user-gesture-required');
   {
     await assertPage(env, '[css-position]', 'css-position.html', { tool: 'css-position', buttonId: 'run-css-position', wcag: '1.3.2', waitMs: 800 });
     const { page, tabId } = await openFixture(env, 'css-position.html', 800);
@@ -1080,8 +1169,12 @@ async function silentSections() {
     check('[css-position] Clear all checkers removes the overlay and ends Linearize', !(await overlay()) && l.price === 'absolute' && !l.marker, JSON.stringify(l));
     await page.close();
   }
+  await env.ctx.close();
+}
 
-  // ============ Color contrast (1.4.3 / 1.4.6 / APCA) ============
+// ============ Color contrast (1.4.3 / 1.4.6 / APCA) ============
+async function contrastSection() {
+  const env = await launch('no-user-gesture-required');
   // The math first, in Node: the library is a classic script with no DOM use
   // on these paths. The APCA values are apca-w3 0.0.98G-4g's (−68.541 is the
   // sample in its README); the same code matched color.js on 2000 random
@@ -1122,8 +1215,11 @@ async function silentSections() {
     await env.popup.evaluate(() => chrome.storage.local.set({ contrastChecks: { aa: true, aaa: true, apca: true } }));
     let { page, tabId } = await openFixture(env, 'contrast.html', 800);
     await env.popup.evaluate(async (k) => chrome.storage.session.remove(k), `findings:${tabId}`);
-    check('[contrast] the three checkboxes show the stored choice',
-      await env.popup.evaluate(() => ['contrast-aa', 'contrast-aaa', 'contrast-apca'].every((id) => document.getElementById(id).checked)));
+    // The popup fills the checkboxes after its start-up refresh, so wait for it.
+    const shown = await env.popup
+      .waitForFunction(() => ['contrast-aa', 'contrast-aaa', 'contrast-apca'].every((id) => document.getElementById(id).checked), null, { timeout: 10000 })
+      .then(() => true, () => false);
+    check('[contrast] the three checkboxes show the stored choice', shown);
     await clickAndWait(env, 'run-contrast', /^contrast: \d+ findings/);
     let f = await storedFindings(env, tabId, 'contrast');
     const dump = (list) => JSON.stringify(list.map((x) => [x.wcag, x.severity, x.selector]));
@@ -1223,10 +1319,14 @@ async function silentSections() {
     await env.popup.evaluate(() => chrome.storage.local.remove('contrastChecks'));
     await page.close();
   }
+  await env.ctx.close();
+}
 
-  // ============ #22: error capture (3.3.1 / TT 5.F, 5.G) ============
-  // The test plays the tester: it clicks each Submit button with the fields
-  // empty. The capture only watches.
+// ============ #22: error capture (3.3.1 / TT 5.F, 5.G) ============
+// The test plays the tester: it clicks each Submit button with the fields
+// empty. The capture only watches.
+async function errorCaptureSection() {
+  const env = await launch('no-user-gesture-required');
   {
     const { page, tabId } = await openFixture(env, 'form-errors.html', 500);
     await env.popup.evaluate(async (k) => chrome.storage.session.remove(k), `findings:${tabId}`);
@@ -1254,8 +1354,13 @@ async function silentSections() {
     }
     await sleep(500);
     // Pushed by the page to the open popup (errorCaptureUpdate), no popup click.
-    const f = await storedFindings(env, tabId, 'error-capture');
-    for (const e of await expectations(env, tabId)) {
+    // Each push holds every field so far, so the last field means all are in.
+    const exps = await expectations(env, tabId);
+    const f = await readUntil(
+      () => storedFindings(env, tabId, 'error-capture'),
+      (list) => exps.every((e) => e.expect === 'pass' || list.some((x) => x.selector === e.sel))
+    );
+    for (const e of exps) {
       const got = severityFor(f, e.sel, '3.3.1');
       check(`[error-capture] form-errors.html #${e.id} → ${e.expect}`, got === e.expect, `got ${got}; findings: ${JSON.stringify(f.map((x) => [x.severity, x.selector, x.details.slice(0, 120)]))}`);
     }
@@ -1277,7 +1382,7 @@ async function silentSections() {
 
     // The popup re-syncs its label from the page.
     await env.popup.reload();
-    await env.popup.waitForFunction(() => document.getElementById('toggle-error-capture').textContent === 'Stop capture', null, { timeout: 5000 }).catch(() => {});
+    await env.popup.waitForFunction(() => document.getElementById('toggle-error-capture').textContent === 'Stop capture', null, { timeout: 20000 }).catch(() => {});
     check('[error-capture] reopened popup shows "Stop capture"', (await env.popup.evaluate(() => document.getElementById('toggle-error-capture').textContent)) === 'Stop capture');
 
     // Stop removes everything the capture added; the findings stay.
@@ -1294,11 +1399,15 @@ async function silentSections() {
     check('[error-capture] Clear all checkers stops the capture', cleared && label === 'Start capture', `${cleared} ${label}`);
     await page.close();
   }
+  await env.ctx.close();
+}
 
-  // ============ #23: input watcher (3.2.2 / 4.1.2, TT 5.D / 5.E) ============
-  // The test plays the tester (real clicks, keys and selects); the watcher
-  // only watches. The select in (a) navigates last, and the findings are then
-  // read from the SW-kept log by a freshly loaded popup.
+// ============ #23: input watcher (3.2.2 / 4.1.2, TT 5.D / 5.E) ============
+// The test plays the tester (real clicks, keys and selects); the watcher
+// only watches. The select in (a) navigates last, and the findings are then
+// read from the SW-kept log by a freshly loaded popup.
+async function inputWatcherSection() {
+  const env = await launch('no-user-gesture-required');
   {
     const { page, tabId } = await openFixture(env, 'form-input.html', 500);
     await env.popup.evaluate(async (k) => chrome.storage.session.remove(k), `findings:${tabId}`);
@@ -1340,7 +1449,9 @@ async function silentSections() {
     // Before the navigation: the open popup has synced the log once per new
     // entry on this page, and none of those incremental stores may turn a
     // finding found seconds earlier into "existing".
-    const mid = await storedFindings(env, tabId, 'input-watcher');
+    const exps = await expectations(env, tabId);
+    const logged = (skip) => (list) => exps.every((e) => e.expect === 'pass' || e.id === skip || list.some((x) => x.selector === e.sel));
+    const mid = await readUntil(() => storedFindings(env, tabId, 'input-watcher'), logged('country'));
     check('[input-watcher] incremental syncs keep every finding "new"', mid.length >= 5 && mid.every((x) => x.status === 'new'), JSON.stringify(mid.map((x) => [x.selector, x.status])));
     const firstUrl = page.url();
     await Promise.all([page.waitForURL(/country=ca/), page.selectOption('#country', 'ca')]); // (a)
@@ -1349,9 +1460,10 @@ async function silentSections() {
 
     await env.popup.reload();
     await env.popup.waitForFunction(() => document.getElementById('report-summary'));
+    await env.popup.waitForFunction(() => document.getElementById('toggle-input-watcher').textContent === 'Resume watcher', null, { timeout: 20000 }).catch(() => {});
     await sleep(1500);
-    const f = await storedFindings(env, tabId, 'input-watcher');
-    for (const e of await expectations(env, tabId)) {
+    const f = await readUntil(() => storedFindings(env, tabId, 'input-watcher'), logged());
+    for (const e of exps) {
       const got = severityFor(f, e.sel);
       check(`[input-watcher] form-input.html #${e.id} → ${e.expect}`, got === e.expect, `got ${got}; findings: ${JSON.stringify(f.map((x) => [x.wcag, x.selector, x.details.slice(0, 140)]))}`);
     }
@@ -1388,7 +1500,7 @@ async function silentSections() {
     await page.waitForLoadState('load');
     await sleep(800);
     await env.popup.reload();
-    await env.popup.waitForFunction(() => document.getElementById('toggle-input-watcher').textContent === 'Resume watcher', null, { timeout: 5000 }).catch(() => {});
+    await env.popup.waitForFunction(() => document.getElementById('toggle-input-watcher').textContent === 'Resume watcher', null, { timeout: 20000 }).catch(() => {});
     await sleep(800);
     const f2 = await storedFindings(env, tabId, 'input-watcher');
     check('[input-watcher] Tab then Space on a submit button: no finding on the field', !f2.some((x) => x.selector === '#search'), JSON.stringify(f2.filter((x) => x.selector === '#search').map((x) => x.details)));
@@ -1423,9 +1535,11 @@ async function silentSections() {
     await page.close();
   }
   await env.ctx.close();
+}
 
-  // ============ #6: the popup's own accessibility ============
-  env = await launch('no-user-gesture-required');
+// ============ #6: the popup's own accessibility ============
+async function popupSection() {
+  const env = await launch('no-user-gesture-required');
   {
     const { page, tabId } = await openFixture(env, 'tables.html');
     const active = () => env.popup.evaluate(() => {
@@ -1609,12 +1723,14 @@ async function silentSections() {
     await page.close();
   }
   await env.ctx.close();
+}
 
-  // ============ #31: Reflow scan (1.4.10) skips the extension's own layers ============
-  // A fresh browser, so Run selected uses the default ticks. Overlay boxes
-  // drawn at the wide layout keep their page position after the 320 px
-  // override and used to read as fails.
-  env = await launch('no-user-gesture-required');
+// ============ #31: Reflow scan (1.4.10) skips the extension's own layers ============
+// Run selected uses the default ticks here (a fresh profile). Overlay boxes
+// drawn at the wide layout keep their page position after the 320 px
+// override and used to read as fails.
+async function reflowSection() {
+  const env = await launch('no-user-gesture-required');
   {
     const setReflow = async (page, id, narrow) => {
       await env.popup.click(`#${id}`);
@@ -1717,15 +1833,17 @@ async function silentSections() {
     }
   }
   await env.ctx.close();
+}
 
-  // ============ audit 7: a tab switch in the side panel during a run ============
-  // Every run takes its tab once, at its start. The panel switches `tab` on
-  // tabs.onActivated; the batch must still run every step on, and store
-  // every result under, the tab it started on (A), and must not draw A's
-  // results into B's view. The auto-update watch (first in the batch) makes
-  // the switch land before the other steps: its own guard abandons it on a
-  // switch, and the batch goes on.
-  env = await launch('no-user-gesture-required', { panel: true });
+// ============ audit 7: a tab switch in the side panel during a run ============
+// Every run takes its tab once, at its start. The panel switches `tab` on
+// tabs.onActivated; the batch must still run every step on, and store
+// every result under, the tab it started on (A), and must not draw A's
+// results into B's view. The auto-update watch (first in the batch) makes
+// the switch land before the other steps: its own guard abandons it on a
+// switch, and the batch goes on.
+async function runTabSection() {
+  const env = await launch('no-user-gesture-required', { panel: true });
   {
     const pageB = await env.ctx.newPage();
     await pageB.goto(BASE + 'focus-styles.html');
@@ -1812,7 +1930,7 @@ async function silentSections() {
 // (security audit 2026-12-10). The checkers run as content scripts, and code
 // in a compromised page process can act as one, so every SW route that names
 // a tab is for extension pages, and the run history is closed to them.
-async function contentScriptSections() {
+async function contentScriptSection() {
   const env = await launch('no-user-gesture-required');
   const { page, tabId } = await openFixture(env, 'tiny-targets.html', 500);
   // Runs one operation in the page's isolated world, where the checkers run
@@ -1909,7 +2027,7 @@ function runCli(args) {
 const findingKey = (f) => `${f.tool}|${f.wcag}|${f.selector}|${f.severity}`;
 const CSV_COLUMNS = 'tool,wcag,severity,selector,snippet,details,url,timestamp,status';
 
-async function cliSections() {
+async function cliSection() {
   const env = await launch('no-user-gesture-required');
   // Same findings as the popup. A fresh profile: the boxes hold their
   // defaults, as the runner's do when given no --checkers.
@@ -1939,7 +2057,7 @@ async function cliSections() {
     const cli = await runCli([BASE + 'tiny-targets.html', '--checkers', 'target-size', '--json', '-', '--csv', csvFile]);
     const shape = Array.isArray(cli.findings) && cli.findings.length > 0 &&
       cli.findings.every((f) => Object.keys(f).join(',') === CSV_COLUMNS && f.url === BASE + 'tiny-targets.html' && f.tool === 'target-size');
-    check('[cli] --json writes an array of findings in the shared schema', shape, cli.stdout.slice(0, 300));
+    check('[cli] --json writes an array of findings in the shared schema', shape, `exit ${cli.code}: ${cli.stdout.slice(0, 300)} ${cli.stderr.slice(-600)}`);
     const csv = fs.existsSync(csvFile) ? fs.readFileSync(csvFile, 'utf8').split('\r\n') : [];
     fs.rmSync(csvFile, { force: true });
     check('[cli] --csv writes the popup/csv.js columns, one row per finding', csv.includes(CSV_COLUMNS) &&
@@ -2034,7 +2152,7 @@ async function cliSections() {
 
 // What the tool stores and exports (security audit 2026-12-10): no field
 // value in a snippet, no formula at the start of an exported cell.
-async function securitySections() {
+async function securitySection() {
   const env = await launch('no-user-gesture-required');
   // The fixture's data-expect (Target size), then the snippets of that run.
   const f = await assertPage(env, '[security]', 'security.html', { tool: 'target-size', buttonId: 'run-target-size', wcag: '2.5.8', waitMs: 500 });
@@ -2118,7 +2236,7 @@ async function securitySections() {
 
 // The audio checker (1.4.2 / TT 2.A) and Reload and record: real sound.
 // Run with --audio or --all.
-async function audioSections() {
+async function audioSection() {
   // ======================= autoplay ALLOWED, with sound =======================
   let env = await launch('no-user-gesture-required', { sound: true });
 
@@ -2293,7 +2411,7 @@ async function audioSections() {
 // slim stored shape, old full entries, pruning the oldest URLs near the
 // quota, a full store that pruning cannot help, and Clear history for all
 // URLs. Its own browser (fresh profile); it clears storage.local at the end.
-async function historySections() {
+async function historySection() {
   const env = await launch('no-user-gesture-required');
   const run = () => clickAndWait(env, 'run-target-size', /^target-size: \d+ findings/);
   const store = (tabId) =>
@@ -2459,21 +2577,53 @@ async function historySections() {
   await env.ctx.close();
 }
 
-try {
-  if (RUN_SILENT) {
-    await contentScriptSections();
-    await silentSections();
-    await historySections();
-    await cliSections();
-    await securitySections();
-  }
-  if (RUN_AUDIO) await audioSections();
-} catch (e) {
-  check('script error', false, e.stack);
-} finally {
-  server.close();
-}
+// The ids that --only takes, in run order. Everything here is muted. The audio
+// section is not in the list, because it plays sound: only --audio and --all
+// run it.
+const SECTIONS = {
+  'content-script': contentScriptSection,
+  motion: motionSection,
+  activation: activationSection,
+  'auto-update': autoUpdateSection,
+  keyboard: keyboardSection,
+  'form-labels': formLabelsSection,
+  tables: tablesSection,
+  'cdp-isolated': cdpIsolatedSection,
+  'css-position': cssPositionSection,
+  contrast: contrastSection,
+  'error-capture': errorCaptureSection,
+  'input-watcher': inputWatcherSection,
+  popup: popupSection,
+  reflow: reflowSection,
+  'run-tab': runTabSection,
+  history: historySection,
+  cli: cliSection,
+  security: securitySection,
+};
 
-console.log(results.join('\n'));
+const unknown = (opts.only || []).filter((id) => !Object.hasOwn(SECTIONS, id));
+if (unknown.length) usageError(`Unknown section id: ${unknown.join(', ')}\nValid ids: ${Object.keys(SECTIONS).join(', ')}`);
+
+const plan = opts.audio && !opts.all ? [] : Object.entries(SECTIONS).filter(([id]) => !opts.only || opts.only.includes(id));
+if (opts.audio || opts.all) plan.push(['audio', audioSection]);
+
+for (const [id, run] of plan) {
+  const start = Date.now();
+  const before = pass + fail;
+  console.log(`\n== ${id}`);
+  try {
+    await run();
+  } catch (e) {
+    check(`[${id}] script error`, false, e.stack);
+  }
+  // A section that threw leaves its browser open.
+  for (const ctx of [...openContexts]) await ctx.close().catch(() => {});
+  // A section that checked nothing proves nothing.
+  if (pass + fail === before) check(`[${id}] ran at least one check`, false, 'the section made no check');
+  console.log(`== ${id}: ${pass + fail - before} checks, ${Math.round((Date.now() - start) / 1000)} s`);
+}
+server.close();
+
+if (failures.length) console.log(`\nFailed:\n${failures.join('\n')}`);
 console.log(`\n${pass}/${pass + fail} passed`);
 process.exit(fail ? 1 : 0);
