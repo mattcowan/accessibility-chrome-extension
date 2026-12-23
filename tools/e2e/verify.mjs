@@ -85,14 +85,28 @@ if (opts.only && (opts.audio || opts.all)) usageError('--only does not go with -
 
 // ---- one temp folder per run: the staged extension and the browser profiles
 const RUN_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'a11y-e2e-'));
-process.on('exit', () => {
+function removeRunDir() {
   try {
     // The retries are for Windows, which can hold a file lock for a moment.
     fs.rmSync(RUN_DIR, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   } catch {
     // Still locked; the OS temp cleanup gets it.
   }
-});
+}
+process.on('exit', removeRunDir);
+
+// Playwright kills its open browsers in an exit listener of its own. The
+// folder must go after that, because a running browser holds files in it.
+function quit(code) {
+  process.off('exit', removeRunDir);
+  process.on('exit', removeRunDir);
+  process.exit(code);
+}
+// Node runs no exit listener when a signal ends it. On SIGTERM and SIGHUP
+// Playwright closes its browsers but does not exit, so the run would go on.
+for (const [signal, code] of [['SIGHUP', 129], ['SIGINT', 130], ['SIGTERM', 143]]) {
+  process.on(signal, () => quit(code));
+}
 
 // ---- stage the extension with host_permissions (no activeTab gesture in E2E)
 const STAGE = path.join(RUN_DIR, 'extension');
@@ -2053,7 +2067,7 @@ async function cliSection() {
   // Output: a JSON array in the shared schema (exactly its keys, in order),
   // and the popup/csv.js columns.
   {
-    const csvFile = path.join(os.tmpdir(), `a11y-cli-${process.pid}.csv`);
+    const csvFile = path.join(RUN_DIR, 'cli.csv');
     const cli = await runCli([BASE + 'tiny-targets.html', '--checkers', 'target-size', '--json', '-', '--csv', csvFile]);
     const shape = Array.isArray(cli.findings) && cli.findings.length > 0 &&
       cli.findings.every((f) => Object.keys(f).join(',') === CSV_COLUMNS && f.url === BASE + 'tiny-targets.html' && f.tool === 'target-size');
@@ -2093,7 +2107,7 @@ async function cliSection() {
   // still serves a plain file. The probes use the address the run itself
   // prints, while a long --settle keeps the server up.
   {
-    const site = fs.mkdtempSync(path.join(os.tmpdir(), 'a11y-cli-site-'));
+    const site = fs.mkdtempSync(path.join(RUN_DIR, 'cli-site-'));
     fs.mkdirSync(path.join(site, '.git'));
     fs.writeFileSync(path.join(site, '.env'), 'SECRET=1');
     fs.writeFileSync(path.join(site, '.git', 'config'), 'x');
@@ -2177,7 +2191,7 @@ async function securitySection() {
   await page.click('#sec-announce');
   await sleep(500);
   const [download] = await Promise.all([env.popup.waitForEvent('download', { timeout: 15000 }), env.popup.click('#export-live-log')]);
-  const csvFile = path.join(os.tmpdir(), `a11y-live-${process.pid}.csv`);
+  const csvFile = path.join(RUN_DIR, 'live.csv');
   await download.saveAs(csvFile);
   const csv = fs.readFileSync(csvFile, 'utf8');
   fs.rmSync(csvFile, { force: true });
@@ -2604,20 +2618,38 @@ const SECTIONS = {
 const unknown = (opts.only || []).filter((id) => !Object.hasOwn(SECTIONS, id));
 if (unknown.length) usageError(`Unknown section id: ${unknown.join(', ')}\nValid ids: ${Object.keys(SECTIONS).join(', ')}`);
 
-const plan = opts.audio && !opts.all ? [] : Object.entries(SECTIONS).filter(([id]) => !opts.only || opts.only.includes(id));
-if (opts.audio || opts.all) plan.push(['audio', audioSection]);
+const plan = [];
+if (opts.all || !opts.audio) plan.push(...Object.entries(SECTIONS).filter(([id]) => !opts.only || opts.only.includes(id)));
+if (opts.all || opts.audio) plan.push(['audio', audioSection]);
+
+// Rejects when the promise takes longer than ms.
+function within(promise, ms, message) {
+  let timer;
+  const late = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(message)), ms);
+  });
+  return Promise.race([promise, late]).finally(() => clearTimeout(timer));
+}
+// A call into a page that never answers has no time limit in Playwright. This
+// one keeps a section that hangs from holding up the sections after it. The
+// longest section takes under a minute on GitHub, and minutes on a busy PC.
+const SECTION_LIMIT = 10 * 60000;
 
 for (const [id, run] of plan) {
   const start = Date.now();
   const before = pass + fail;
   console.log(`\n== ${id}`);
+  const running = run();
   try {
-    await run();
+    await within(running, SECTION_LIMIT, `the section did not end in ${SECTION_LIMIT / 60000} minutes`);
   } catch (e) {
     check(`[${id}] script error`, false, e.stack);
   }
-  // A section that threw leaves its browser open.
-  for (const ctx of [...openContexts]) await ctx.close().catch(() => {});
+  // A section that threw or hung leaves its browser open.
+  for (const ctx of [...openContexts]) await within(ctx.close(), 30000, 'close').catch(() => {});
+  // With its browser closed, a section that hung ends too. Wait for that, so
+  // that none of its checks count in the next section.
+  await within(running, 30000, 'end').catch(() => {});
   // A section that checked nothing proves nothing.
   if (pass + fail === before) check(`[${id}] ran at least one check`, false, 'the section made no check');
   console.log(`== ${id}: ${pass + fail - before} checks, ${Math.round((Date.now() - start) / 1000)} s`);
@@ -2625,5 +2657,6 @@ for (const [id, run] of plan) {
 server.close();
 
 if (failures.length) console.log(`\nFailed:\n${failures.join('\n')}`);
-console.log(`\n${pass}/${pass + fail} passed`);
-process.exit(fail ? 1 : 0);
+// On Linux, output to a pipe is asynchronous, and CI pipes this to tee. Exit
+// after the last line is out, or the end of the report can be lost.
+process.stdout.write(`\n${pass}/${pass + fail} passed\n`, () => quit(fail ? 1 : 0));
