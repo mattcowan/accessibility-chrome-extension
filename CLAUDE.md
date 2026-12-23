@@ -706,9 +706,10 @@ bundler, no TypeScript**. Loaded unpacked from the repo root.
   In a new section, wait for a state, not for a time: `readUntil` for what a page reports
   to the popup later, and `clickAndWait`, which also waits until the button is not busy
   (the popup ignores a click on a busy button, and it announces a result before it is
-  free). A section that does not end in `SECTION_LIMIT` (10 minutes) is a failed check, and
-  the next one runs. To end the script, call `quit()`, not `process.exit()`: Playwright
-  kills its browsers in its own exit listener, and the temp folder must go after that.
+  free). A section that does not end in `SECTION_LIMIT` (10 minutes) is a failed check,
+  and the next one runs (the run stops if closing the browser does not end it). To end the
+  script, call `quit()`, not `process.exit()`: Playwright kills its browsers in its own
+  exit listener, and the temp folder must go after that.
   Under heavy machine load a run can still fail on a time limit: seen as
   `popup.reload` timeouts in the error-capture, input-watcher and `[cli]` sections, with
   Windows short of memory and paging. Run that section again with `--only` on a quieter

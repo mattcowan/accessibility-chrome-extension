@@ -65,7 +65,7 @@ jobs:
           touch "$RUNNER_TEMP/e2e.log"
           {
             echo '````text'
-            awk '/^Failed:$/ { list = 1 } list || /^[0-9]+\/[0-9]+ passed$/ { print substr($0, 1, 400); found = 1 }
-              END { if (!found) print "The tests did not finish. Read the log." }' "$RUNNER_TEMP/e2e.log"
+            awk '/^Failed:$/ { list = 1 } /^[0-9]+\/[0-9]+ passed$/ { end = 1 } list || end { print substr($0, 1, 400) }
+              END { if (!end) print "The tests did not finish. Read the log." }' "$RUNNER_TEMP/e2e.log"
             echo '````'
           } >> "$GITHUB_STEP_SUMMARY"

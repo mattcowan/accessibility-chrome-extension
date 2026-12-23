@@ -84,6 +84,17 @@ for (let i = 2; i < process.argv.length; i++) {
 if (opts.only && (opts.audio || opts.all)) usageError('--only does not go with --audio or --all.');
 
 // ---- one temp folder per run: the staged extension and the browser profiles
+// A run that was killed, or stopped while its browser was open, can leave its
+// folder. So each run deletes the ones that are over a day old. A newer one
+// can belong to a run that is still going.
+for (const name of fs.readdirSync(os.tmpdir()).filter((n) => n.startsWith('a11y-e2e-'))) {
+  const old = path.join(os.tmpdir(), name);
+  try {
+    if (Date.now() - fs.lstatSync(old).mtimeMs > 24 * 3600 * 1000) fs.rmSync(old, { recursive: true, force: true });
+  } catch {
+    // Locked, or another run deleted it first.
+  }
+}
 const RUN_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'a11y-e2e-'));
 function removeRunDir() {
   try {
@@ -104,6 +115,8 @@ function quit(code) {
 }
 // Node runs no exit listener when a signal ends it. On SIGTERM and SIGHUP
 // Playwright closes its browsers but does not exit, so the run would go on.
+// On a busy Windows PC the folder can still stay, because the browser ends some
+// time after the kill. A later run deletes it (above).
 for (const [signal, code] of [['SIGHUP', 129], ['SIGINT', 130], ['SIGTERM', 143]]) {
   process.on(signal, () => quit(code));
 }
@@ -2639,7 +2652,10 @@ for (const [id, run] of plan) {
   const start = Date.now();
   const before = pass + fail;
   console.log(`\n== ${id}`);
-  const running = run();
+  let ended = false;
+  const running = run().finally(() => {
+    ended = true;
+  });
   try {
     await within(running, SECTION_LIMIT, `the section did not end in ${SECTION_LIMIT / 60000} minutes`);
   } catch (e) {
@@ -2647,9 +2663,13 @@ for (const [id, run] of plan) {
   }
   // A section that threw or hung leaves its browser open.
   for (const ctx of [...openContexts]) await within(ctx.close(), 30000, 'close').catch(() => {});
-  // With its browser closed, a section that hung ends too. Wait for that, so
-  // that none of its checks count in the next section.
+  // With its browser closed, a section that hung ends too. If one does not,
+  // its late checks would count in the next section, so the run stops here.
   await within(running, 30000, 'end').catch(() => {});
+  if (!ended) {
+    check(`[${id}] ended after its browser closed`, false, 'the run stops here; the sections after this one did not run');
+    break;
+  }
   // A section that checked nothing proves nothing.
   if (pass + fail === before) check(`[${id}] ran at least one check`, false, 'the section made no check');
   console.log(`== ${id}: ${pass + fail - before} checks, ${Math.round((Date.now() - start) / 1000)} s`);
