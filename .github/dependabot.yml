@@ -1,0 +1,24 @@
+# Only the dev tools and the GitHub Actions have dependencies. The extension
+# itself ships none.
+#
+# A new version waits 7 days before its pull request, so that a compromised
+# release can be found first. Security updates do not wait.
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /tools/keyboard-trap-scan
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+      semver-major-days: 30
+
+  # The workflows pin each action to a commit SHA. Dependabot updates the SHA
+  # and the version comment beside it. Monthly, because claude-code-action has
+  # frequent releases.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 7
