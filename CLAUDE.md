@@ -601,8 +601,9 @@ bundler, no TypeScript**. Loaded unpacked from the repo root.
   `new Function(HELPERS_SOURCE)` after editing.
 - **Playwright's headless mode adds `--hide-scrollbars`** (and `--mute-audio`). With
   no scrollbar the page gets ~15 px more width: at the Reflow viewport an image
-  measured 290 px headless vs 275 px headed. The headless runner passes
-  `ignoreDefaultArgs: ['--hide-scrollbars']` for parity; keep it (verified 2026-10-31).
+  measured 290 px headless vs 275 px headed. The headless runner and
+  verify.mjs pass `ignoreDefaultArgs: ['--hide-scrollbars']` for parity; keep it
+  (verified 2026-10-31).
 - `test-pages/frame-crash.html` crashes checkers ON PURPOSE: 15 000 nested open
   shadow roots (hidden — laid out, 20 000 crashed the renderer) overflow the stack in
   `collectMatching`'s recursion (findings.js; 12 000 was enough on Linux). If that
@@ -684,13 +685,38 @@ bundler, no TypeScript**. Loaded unpacked from the repo root.
 - Syntax: `node --check` (classic checker files directly; copy `background/`,
   `popup/*.js` to `.mjs` first — they're ES modules).
 - **E2E:** `node tools/e2e/verify.mjs` from the repo root (needs
-  `tools/keyboard-trap-scan`'s `npm ci` for Playwright). The default run skips
+  `tools/keyboard-trap-scan`'s `npm ci` for Playwright). It opens no window: headless,
+  in the full Chromium (`channel: 'chromium'`; the default headless shell loads no
+  extensions) with scrollbars kept. `--headed` opens the windows. `--only <id>[,<id>…]`
+  runs single sections (`SECTIONS` at the end of the file has the ids). Each section
+  launches its own browser and must not depend on another one. Each run stages the
+  extension into its own temp folder, so runs from two worktrees, or one run split with
+  `--only`, can go at the same time. The last line is `N/M passed`: do not record counts
+  in this file. **CI** (`.github/workflows/e2e.yml`) does the default run on each PR and
+  on each push to `main`. Its sysctl step is for the `[cli]` section: run.mjs keeps
+  Chromium's sandbox on, and Ubuntu's AppArmor blocks the sandbox for a browser it does
+  not know. The default run skips
   the audio checker / Reload and record sections and launches every browser with
   `--mute-audio` (the user may be on a call); `--audio` runs only the audio sections,
   with sound, and `--all` runs both. The `[#15]` activation guard stays in the
   default run: it reads `hasBeenActive` and `play()` rejection, which muting does
   not change. Run `--audio` only when the user says sound is OK, and before handing
-  over a change to `audio-check.js`, `audio-hook.js`, `mechanism.js` or Reload and record. 701 checks in the default (muted) run on 2026-12-11 with the six fixes from the 2026-12-10 security review, their cross-session review and two Claude review rounds together (+83: 17 `[security]`, 19 `[content script]`, 6 `[cli]`, 11 `[hostile-dom]`, 8 `[run-tab]`, 22 `[history]`). The script stages the extension into ONE fixed temp folder, so two runs at once (from two worktrees) break each other: run them one after another. 618 checks in the default (muted) run on 2026-12-09 after the second PR #44 CodeRabbit round (+183 `[contrast]`). 608 checks in the default (muted) run on 2026-12-08 after the PR #44 CodeRabbit round (+173 `[contrast]`, with #31 and #33 merged). 582 checks in the default (muted) run on 2026-12-08 with #31, #33 and the color contrast checker together. 553 checks in the default (muted) run on 2026-12-08 after the color contrast checker and two review rounds (+147 `[contrast]`). 435 checks in the default (muted) run on 2026-12-07 with #31 and #33 together; two earlier runs of the same tree stalled in the error-capture and input-watcher sections (logging stopped, then `popup.reload` timed out) under heavy machine load and passed on re-runs. 423 checks in the default (muted) run on 2026-12-07 after #31 and its review (+17 `[reflow]`; the audio sections were not re-run). `[batch] Run selected runs the auto-update checker` timed out once (30 s for a 10 s watch plus motion) and passed on the re-run. 418 checks in the default (muted) run on 2026-10-31 after the headless runner (#33, +12 `[cli]`/frame-crash). 457 checks on 2026-10-20 after the #6 popup fixes, their peer review and PR #35 round 1: 406 in the default (muted) run (+20 `[popup #6]`) + 51 with `--audio`. 437 checks on 2026-10-19 after CSS positioning (#29, +50) and four PR #30 review rounds: 386 in the default (muted) run + 51 with `--audio` (the audio count is from before the reviews; no audio code changed). `[locator] reopened popup shows "Stop locator"` failed once and passed on the re-run — a timing flake in the popup-reload wait. All `[#15]` checks failing at once, "fresh page" included, means the page got real input: the browsers are headed and take focus, so a click or keystroke from someone using the machine gives activation. Re-run with hands off. 387 checks on 2026-10-15 after the #27 peer review (377 after the Tables checker, +102); 275 on 2026-10-09 after the PR #26 review (267 before it, 249 before the earlier review rounds; 208 before, 123 before the TT section 5 tools, 58 before #20). It stages
+  over a change to `audio-check.js`, `audio-hook.js`, `mechanism.js` or Reload and record.
+  The audio sections always open windows, because Playwright's headless mode mutes audio.
+  In a new section, wait for a state, not for a time: `readUntil` for what a page reports
+  to the popup later, and `clickAndWait`, which also waits until the button is not busy
+  (the popup ignores a click on a busy button, and it announces a result before it is
+  free). A section that does not end in `SECTION_LIMIT` (10 minutes) is a failed check,
+  and the next one runs (the run stops if closing the browser does not end it). To end the
+  script, call `quit()`, not `process.exit()`: Playwright kills its browsers in its own
+  exit listener, and the temp folder must go after that.
+  Under heavy machine load a run can still fail on a time limit: seen as
+  `popup.reload` timeouts in the error-capture, input-watcher and `[cli]` sections, with
+  Windows short of memory and paging. Run that section again with `--only` on a quieter
+  machine before you look for a bug. In a headed run, all `[#15]`
+  checks failing at once, "fresh page" included, means the page got real input: a click
+  or keystroke from someone using the machine gives activation. Run it again with hands
+  off. The script stages
   a copy of the extension with `host_permissions: ["<all_urls>"]` added (in the OS temp
   folder), launches `chromium.launchPersistentContext` with `--load-extension`, opens
   `chrome-extension://<id>/popup/popup.html` in a tab, and drives the real popup buttons,
@@ -730,5 +756,6 @@ bundler, no TypeScript**. Loaded unpacked from the repo root.
 - New checkers: add the file under `checkers/`, register on `__a11yCheckers`, wire a
   row + badge in `popup/popup.html`/`popup.js` (`BADGE_BY_TOOL`), add a `CHECKERS`
   registry entry + `data-batch-id` checkbox if it's batchable, add a fixture page
-  with `data-expect` attributes, and extend the verify script.
+  with `data-expect` attributes, and add a section function and its `SECTIONS` id to
+  the verify script.
 - The user manages git entirely — never commit, push, or stage.

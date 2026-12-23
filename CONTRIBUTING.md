@@ -61,11 +61,15 @@ node tools/e2e/verify.mjs
 
 The script loads the extension into a real Chromium with Playwright and serves `test-pages/` on a local port. It clicks the real popup buttons and compares the findings with the `data-expect` attributes. It prints `PASS` or `FAIL` for each check and exits with code 1 if a check fails.
 
-- The default run mutes audio and skips the audio sections.
-- `--audio` runs only the audio sections, with sound.
-- `--all` runs both.
+- The default run opens no window, mutes audio, and skips the audio sections.
+- `--only <id>` runs one section, for example `--only tables`. Use commas for more than one: `--only tables,contrast`. An unknown id prints the valid ids.
+- `--headed` opens the browser windows.
+- `--audio` runs only the audio sections, with sound. These sections always open windows.
+- `--all` runs the default sections and the audio sections.
 
-The browsers open in headed mode and take focus. Do not use the keyboard or the mouse while the tests run. A click or a key press gives the test page user activation, and the user-activation checks then fail.
+While browser windows are open, do not use the keyboard or the mouse. A click or a key press gives the test page user activation, and the user-activation checks then fail.
+
+GitHub runs the default run on each pull request and on each push to `main` (`.github/workflows/e2e.yml`). It does not run the audio sections. If you change `checkers/audio-check.js`, `background/audio-hook.js`, or `checkers/lib/mechanism.js`, run `--audio` on your machine.
 
 ### Keyboard-trap scanner
 
@@ -77,7 +81,7 @@ See [tools/keyboard-trap-scan/README.md](tools/keyboard-trap-scan/README.md).
 2. Add a row and a badge in `popup/popup.html` and `popup/popup.js` (`BADGE_BY_TOOL`).
 3. If the checker can run in a batch, add a `CHECKERS` registry entry in `popup/popup.js` and a checkbox with the same `data-batch-id` in `popup/popup.html`.
 4. Add a test page in `test-pages/` with `data-expect` attributes.
-5. Add a section for the checker to `tools/e2e/verify.mjs`.
+5. Add a section for the checker to `tools/e2e/verify.mjs`: a function, and its id in `SECTIONS`.
 6. Add the checker to [docs/checkers.md](docs/checkers.md).
 
 ## Rules for findings

@@ -1,0 +1,71 @@
+# Runs the end-to-end tests on each pull request and on each push to main.
+# The last line of the log is "N/M passed", and the job fails when a check
+# fails. The run's summary page shows that line and the failed checks.
+#
+# This is the default run of tools/e2e/verify.mjs: headless and muted. The
+# audio sections need a window and play sound, so they stay out. Run them by
+# hand (see CONTRIBUTING.md).
+#
+# The job needs no secret and no write access, so it is safe on a pull request
+# from a fork or from Dependabot.
+name: E2E
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# A new push to a pull request cancels its older run. Each push to main gets
+# its own group, so those runs all finish.
+concurrency:
+  group: e2e-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
+jobs:
+  e2e:
+    name: E2E tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      # Pinned to a commit SHA, as in claude-review.yml.
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The version that package-lock.json pins, and the Chromium that goes
+      # with it.
+      - name: Install Playwright and Chromium
+        working-directory: tools/keyboard-trap-scan
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+
+      # tools/headless-run/run.mjs starts Chromium with its sandbox on, and the
+      # [cli] checks run it that way. Ubuntu lets only listed programs make the
+      # user namespaces that the sandbox needs, and Playwright's Chromium is not
+      # listed. This lifts the limit on this throwaway machine only.
+      - name: Let Chromium use its sandbox
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
+      # shell: bash sets pipefail, so tee does not hide the exit code.
+      - name: Run the tests
+        shell: bash
+        run: node tools/e2e/verify.mjs 2>&1 | tee "$RUNNER_TEMP/e2e.log"
+
+      # A failure can hold a long dump, and GitHub drops a summary over 1 MiB, so
+      # each line is cut. The log has the full text.
+      - name: Show the result on the summary page
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          touch "$RUNNER_TEMP/e2e.log"
+          {
+            echo '````text'
+            awk '/^Failed:$/ { list = 1 } /^[0-9]+\/[0-9]+ passed$/ { end = 1 } list || end { print substr($0, 1, 400) }
+              END { if (!end) print "The tests did not finish. Read the log." }' "$RUNNER_TEMP/e2e.log"
+            echo '````'
+          } >> "$GITHUB_STEP_SUMMARY"
