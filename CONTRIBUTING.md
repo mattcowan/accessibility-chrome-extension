@@ -92,7 +92,7 @@ Each finding has these fields: `tool`, `wcag`, `severity`, `selector`, `snippet`
 
 The extension has no dependencies. Playwright, in `tools/keyboard-trap-scan`, is for the scanner and the tests only.
 
-Dependabot opens pull requests for new versions of Playwright and of the GitHub Actions (`.github/dependabot.yml`). A new version waits 7 days or more before its pull request. A security update does not wait.
+Dependabot opens pull requests for new versions of Playwright and of the GitHub Actions (`.github/dependabot.yml`). A new version waits 7 days before its pull request, and a new major version of Playwright waits 30 days. A security update does not wait.
 
 A new Playwright version brings a new Chromium. Before you merge one, also run the audio sections of the end-to-end tests on your machine: `node tools/e2e/verify.mjs --audio`.
 
