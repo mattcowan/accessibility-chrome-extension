@@ -92,6 +92,14 @@ Each finding has these fields: `tool`, `wcag`, `severity`, `selector`, `snippet`
 - Write `details` as full sentences. Name the requirement of the WCAG criterion. For `review` and `warn`, say what the tester must check.
 - The run-over-run diff uses `tool|wcag|selector` as the key. If you change how the selector is made, the diff history of each user resets.
 
+## Dependencies
+
+The extension has no dependencies. Playwright, in `tools/keyboard-trap-scan`, is for the scanner and the tests only.
+
+Dependabot opens pull requests for new versions of Playwright and of the GitHub Actions (`.github/dependabot.yml`). A new version waits 7 days before its pull request, and a new major version of Playwright waits 30 days. A security update does not wait.
+
+A new Playwright version brings a new Chromium. Before you merge one, also run the audio sections of the end-to-end tests on your machine: `node tools/e2e/verify.mjs --audio`.
+
 ## Architecture notes
 
 [CLAUDE.md](CLAUDE.md) has the detailed architecture notes, the contracts between the parts, and the browser problems that the code works around. Read it before you change `background/`, the message protocol, or a shared library in `checkers/lib/`.
