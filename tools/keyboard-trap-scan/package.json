@@ -8,7 +8,7 @@
     "scan": "node scan.js"
   },
   "dependencies": {
-    "playwright": "1.61.1"
+    "playwright": "1.66.0"
   },
   "engines": {
     "node": ">=18"
