@@ -13,6 +13,8 @@
 # from a fork, read the change first: Claude then reads code that someone else
 # wrote, and text in it can try to steer the review. The token is read-only,
 # which limits what a steered run can do, but its comments still post as Claude.
+# From v1.0.298 the action refuses a pull request from a fork: the run ends
+# with a warning and no review.
 #
 # Setup, one time (done for this repo 2026-10-06):
 #   1. Run `claude setup-token` (works on Pro and Max) and copy the token.
@@ -84,6 +86,12 @@ jobs:
           # $GITHUB_ACTION_PATH/scripts/git-push.sh, which "git push" does not
           # match, so the wrapper gets its own rule; "*" may appear anywhere in
           # a Bash rule, and deny rules win over the action's allow list.
+          #
+          # acceptEdits denies a command that no rule covers. From v1.0.298 the
+          # action's default is auto mode, where a safety review can let such a
+          # command run. Anyone can comment on a PR in this public repo, and the
+          # job holds tokens, so the strict mode stays.
           claude_args: >-
+            --permission-mode acceptEdits
             --disallowedTools
             "Bash(git commit:*),Bash(git push:*),Bash(*scripts/git-push.sh*),Bash(git rm:*),mcp__github_file_ops__commit_files,mcp__github_file_ops__delete_files"
