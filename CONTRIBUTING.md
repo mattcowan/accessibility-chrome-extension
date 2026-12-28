@@ -5,7 +5,7 @@ This file tells you how to set up, change, and test the extension.
 ## Requirements
 
 - Chrome or Chromium 120 or later.
-- Node.js 18 or later, for the keyboard-trap scanner and the end-to-end tests.
+- Node.js 20 or later, for the keyboard-trap scanner and the end-to-end tests.
 - Python 3, or a different static file server, for the test pages.
 
 The extension has no build step, no bundler, and no TypeScript. Chrome loads the files from the repo root as they are.
